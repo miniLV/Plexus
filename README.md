@@ -83,7 +83,7 @@ Plexus 的目标很简单：给这些工具一个本地的 single source of trut
 
 如果你同时使用 Claude Code、Cursor、Codex、Gemini CLI、Qwen Code、DeepSeek Harness 或 OpenCode，并且已经厌倦了在五六个地方手动维护同一份配置，Plexus 就是为这个场景做的。
 
-它会把 `~/.config/plexus/` 作为本机 canonical store，同时扫描各个 agent 的原生配置，把 Plexus store 和 native-only 配置取并集合并。同 ID 内容不同才需要你选择保留哪个版本；普通同步不需要选择 source。每次写入原生文件前都会创建 snapshot，后悔了可以从 Backups 页面恢复。
+它会把 `~/.config/plexus/` 作为本机 canonical store，同时扫描各个 agent 的原生配置，把 Plexus store 和 native-only 配置取并集合并。同 ID 内容不同才需要你选择保留哪个版本；普通同步不需要选择 source。每次写入原生文件前都会创建 snapshot，后悔了可以从 Backups 页面恢复。除了浏览器里的 dashboard，Plexus 还包含桌面 App（macOS 菜单栏 / Windows、Linux 系统托盘），打开的是同一个本地服务与 store（构建与产物见下文「桌面 App」）。
 
 ## Plexus 能做什么？
 
@@ -92,12 +92,14 @@ Plexus 的目标很简单：给这些工具一个本地的 single source of trut
 | 全局规则 | 在 `~/.config/plexus/personal/rules/global.md` 维护一份基线，投射到 `CLAUDE.md` 和 `AGENTS.md` |
 | MCP Servers | 把团队层和个人层的 MCP 同步到每个 agent 的原生格式 |
 | Skills | 把 Markdown skill bundle 链接或复制到各 agent 的 skill 目录 |
-| Skill Market | 按 GitHub 星标排行浏览社区技能，一键下载安装到 personal store 并同步 |
+| Skill Market | 按 GitHub 星标排行浏览社区技能，一键安装到 personal store 并同步，同时记录来源以便后续更新 |
+| 技能更新 | 检查从 Skill Market 安装的技能是否有上游更新或本地修改；保护本地修改，备份后整体替换并同步 |
 | Mirror | 从一个 agent 选择有效配置，预览差异后同步到其他 agent |
 | Backups | 每次写入原生文件前自动 snapshot，并支持从 dashboard 恢复 |
 | Team Layer | 订阅一个 Git repo，分发团队认可的 MCP 和 skills |
+| 桌面 App | Electron 外壳，提供 macOS 菜单栏 / Windows、Linux 系统托盘入口，复用同一个 dashboard 和 `~/.config/plexus/` store |
 
-Plexus 不运行 MCP Server。它只是一个本地 dashboard，用来安全地编辑、同步和回滚配置。
+Plexus 不运行 MCP Server。它是一个本地 dashboard（以及复用同一套服务的桌面 App），用来安全地编辑、同步和回滚配置。
 
 ## 一张图看懂同步模型
 
@@ -113,7 +115,7 @@ Agent Catalog 和手动新增入口在 **Settings -> Agent Catalog**。如果一
 
 ## 快速开始
 
-需要 Node 20。
+需要 Node.js `^20.19.0 || >=22.12.0`（`.nvmrc` 固定为 `20.19.6`）。
 
 Plexus 现在通过一个 npm 包发布，内部的 core 和 web dashboard 已经随包带上，不需要分别安装多个包。
 
@@ -135,6 +137,8 @@ npx -y plexus-agent-config@latest start
 ```bash
 plexus detect
 ```
+
+想从菜单栏或系统托盘直接打开？桌面 App 复用同一个 dashboard 和 `~/.config/plexus/` store；平台产物、安装方式和当前限制见下文「桌面 App」。
 
 ### 从源码运行
 
@@ -196,12 +200,17 @@ Plexus 把 canonical config 放在 `~/.config/plexus/`：
 ├── personal/
 │   ├── mcp/servers.yaml
 │   ├── rules/global.md
-│   └── skills/<id>/SKILL.md
+│   └── skills/<id>/
+│       ├── SKILL.md
+│       └── .plexus.json    # enabledAgents + market source metadata
+├── desktop/                # 桌面 App 的 Electron profile
 ├── .cache/mcp/
 └── backups/
 ```
 
 `team/` 层设计为来自共享 Git repo。`personal/` 层属于本机用户，并且会覆盖同 ID 的 team entry。
+
+从 Skill Market 安装的技能会在 `.plexus.json` 里记录 GitHub 来源（repo、ref、commit、`SKILL.md` 路径和 bundle fingerprint），`SKILL.md` 本身保持 agent 原生的 frontmatter。桌面 App 的 Chromium profile 也放在同一个 Plexus 目录下（`desktop/`），不会创建第二份配置存储。
 
 对于 Cursor、Factory Droid 这类单用途 MCP 文件，Plexus 会优先使用 symlink。对于 `~/.claude.json`、`~/.codex/config.toml`、`~/.gemini/settings.json`、`~/.qwen/settings.json`、`~/.dsh/mcp.json` 和 `~/.config/opencode/opencode.json` 这种共享原生文件，Plexus 只 partial-write MCP section。
 
@@ -244,7 +253,7 @@ local machine
 
 1. 下载该 repo 的 tarball 并解压到临时目录；
 2. 找到 `SKILL.md`（优先根目录），读取 frontmatter 作为技能名称和描述；
-3. 把 `SKILL.md` 以及同目录的 `scripts/`、`references/`、`assets/` 等资源写进 `~/.config/plexus/personal/skills/<repo>/`；
+3. 把 `SKILL.md` 以及同目录的 `scripts/`、`references/`、`assets/` 等资源写进 `~/.config/plexus/personal/skills/<repo>/`，并在 `.plexus.json` 记录来源（repo、ref、commit、`SKILL.md` 路径和 bundle fingerprint）；
 4. 在写入原生文件前创建 snapshot，然后同步到所有已启用 agent。
 
 一次安装即可在所有支持的 agent（Claude Code、Cursor、Codex、Gemini CLI、Qwen Code、Factory Droid、DeepSeek Harness、OpenCode）里通用。
@@ -255,19 +264,139 @@ local machine
 
 已经安装过的技能会显示 **Installed**。如果某个 repo 不是单技能仓库（没有 `SKILL.md`，或包含多个技能），安装会返回清晰的提示而不会写坏配置。
 
-市场数据来自 GitHub Search API，按 star 数降序排列。未配置 token 时有速率限制；设置 `GITHUB_TOKEN`（或让本机 `gh` 已登录）即可自动提高限额。
+安装后可以在 dashboard 的 **技能（Skills）** 页面 **市场更新** 面板检查上游更新，也可以用 CLI 的 `plexus skills check` / `plexus skills update`；完整流程见下文「技能更新」。
+
+市场浏览和更新检查都使用 GitHub API。未配置 token 时有速率限制；设置 `GITHUB_TOKEN` / `GH_TOKEN`（或让本机 `gh` 已登录）即可自动提高限额。
+
+## 技能更新
+
+从 **Skill Market** 安装的技能会记录 GitHub 来源，因此 Plexus 可以检查上游是否有新提交，并判断你在 `~/.config/plexus/personal/skills/<id>/` 里的副本是否被改过。只有 personal store 中记录了来源的技能才可更新：
+
+- **可更新（tracked）**：从 Skill Market 安装并记录了来源的单技能仓库。
+- **未跟踪（untracked）**：team layer 里的技能、只存在于某个 agent 原生目录的技能，以及手动创建或导入、没有来源记录的 personal 技能。它们在 **技能（Skills）** 页面显示为 **Untracked** 并说明原因，不提供更新操作。
+  - team 技能由团队 repo 管理，更新方式是 `plexus pull` 后再同步（`plexus sync`）。
+  - native-only 和手动技能没有市场来源；正常同步仍然会处理 store 与原生目录之间的投射。
+  - `plexus skills check` 只扫描 personal store，team 和 native-only 行不会出现在 CLI 输出里。
+
+检查会对比安装时记录的 commit 与上游 ref（未记录 ref 时使用仓库默认分支）的当前 commit，并对比当前 bundle 与安装时记录的 bundle fingerprint。状态包括：**Update available**（上游有新提交；安装时未记录 commit 也算可更新）、**Local modified**（本地文件与记录指纹不一致，即使上游没变也会报本地修改）、**Up to date**、**Untracked** 和 **Check failed**（repo 被删除或改名、ref 不存在、GitHub 限流或来源路径无效等；检查失败只报告错误，不写入任何文件）。
+
+### 本地修改保护与强制更新
+
+Plexus 不会静默覆盖你在 personal store 里的修改：
+
+- 本地有修改的技能（且检查成功）：`plexus skills update <id>` 会拒绝更新并提示使用 `--force`；`plexus skills update --all` 会跳过它们（除非显式传 `--force`）。Dashboard 里这些行显示 **Local modified**，需要点击 **Update…**（上游也有更新时）或 **Reset…**（上游未变时）并在确认框中确认；单个技能的确认框会说明技能名以及上游是否也有变化。**Update all** 如果可能覆盖本地修改，也会先弹出确认并列出受影响的技能。
+- 传入 `--force` / 在确认框中继续后，本地修改会被上游版本替换；即使上游本身没有新 commit，也会用当前上游内容重置本地副本。
+- 上游有更新且本地无修改的技能可以直接更新。
+
+### 更新过程与安全保证
+
+一次更新会：
+
+1. 解析记录的 repo / ref，下载对应 commit；
+2. 只读取安装时记录的 `source.path`（不重新猜测仓库结构），校验 `SKILL.md` 的 frontmatter；
+3. 替换整个 canonical bundle（移除上游已删除的旧文件），保留原有的 `enabledAgents`，并更新 `.plexus.json` 里的 commit、fingerprint 和安装时间；
+4. 在替换前把旧的 canonical bundle 和原生 agent 文件快照到 `~/.config/plexus/backups/`；
+5. 通过正常的 store → agents 同步分发给已启用且已安装的 agent。更新不会走 share-all 导入流程，不会从 agent 原生配置导入或合并内容。
+
+下载、校验、暂存或备份失败时，store 和 agent 原生文件都保持原样。如果 store 已替换但随后同步某个 agent 失败，结果会标记为 `sync-failed`，并保留 backup 路径（以及可用的逐 agent 结果），方便重试或恢复。
+
+### 触发入口
+
+Dashboard 里，**技能（Skills）** 页面的 **市场更新（Market updates）** 面板会在加载和点击 **刷新状态** 时检查更新，展示状态徽标、commit 提示、单行更新操作和 **全部更新**；原有的新增、删除、启停和 Sync 按钮保持不变。
+
+CLI：
+
+```bash
+plexus skills check                  # 检查 personal store 中所有技能
+plexus skills check code-review      # 只检查一个技能
+plexus skills check --json           # 输出原始 JSON
+plexus skills update code-review     # 更新一个技能
+plexus skills update code-review --force
+plexus skills update --all           # 更新所有可更新技能
+plexus skills update --all --force
+```
+
+`check` 只在检查本身失败时返回非零退出码（发现可用更新仍返回 0）；单个 `update` 在被拒绝或失败时返回非零，`update --all` 在任一技能更新失败时返回非零（跳过本地修改或未跟踪技能不算失败），且单个技能失败不会中断其余技能。`--json` 输出 core 的原始结果；`--all` 会汇总 updated / unchanged / failed / skipped，并对同步失败的技能打印 backup 路径和按 agent 的结果（单个 `update` 成功时也会打印 backup 路径和每个 agent 的结果）。
+
+技能更新目前只覆盖单技能仓库，且不会在后台定时运行：检查发生在打开或刷新技能页面、以及运行 CLI 时。多技能仓库仍会被安装流程拒绝；在加入来源记录之前安装的旧技能会被视为未跟踪。
+
+## 桌面 App
+
+Plexus 还包含一个 Electron 桌面 App：它是现有 dashboard 的外壳，启动或复用同一个本地 Plexus dashboard server，在主窗口里加载同一套 dashboard UI。它不会创建第二份 store，也不重复实现同步或技能更新逻辑：canonical store 仍然是 `~/.config/plexus/`，Skills、Skill Market、Rules、MCP、Backups、Team、Settings 和技能更新入口都和浏览器版本一致。Electron 自己的 Chromium profile 也放在这个 Plexus 目录下：`~/.config/plexus/desktop/`。
+
+### 入口与窗口行为
+
+- macOS 在菜单栏显示 template 图标；Windows 和 Linux 在系统托盘显示图标。
+- 菜单项：**Open Plexus**、**Skills**、**Skill Market**、**Rules**、**MCP Servers**、**Quit Plexus**。点击条目会打开或聚焦主窗口，并跳到对应 dashboard 路由。
+- 关闭窗口默认隐藏到菜单栏 / 托盘，不退出 App；再次从菜单栏 / 托盘打开，或重新启动 App 时，会聚焦已有窗口，而不是启动第二个实例。
+- **Quit Plexus**（macOS 上也可用 Cmd+Q）会停止桌面 App 自己启动的 dashboard server 并释放端口。如果它复用了你已经在运行的外部 Plexus server，退出桌面 App 不会停止那个外部 server。
+- 默认优先使用 `7777` 端口；被占用时向后尝试空闲端口（最多检查 20 个端口，仍不可用则使用系统分配的端口）。如果扫描到已有的 Plexus server，会直接复用。
+- 托盘是 best-effort：在没有托盘 / AppIndicator 支持的主机（例如无头环境）上，App 会记录失败并继续运行，窗口和 dashboard 仍然可用。
+
+### 安装与发布产物
+
+桌面 App 不通过 npm 发布。桌面产物由 release workflow 在推送 `vX.Y.Z` tag（或手动 dispatch 现有 tag）时构建，并在 verify、E2E、npm 发布等步骤通过后附加到对应的 GitHub Release，同时附带 `SHA256SUMS.txt`：
+
+| 平台 | 架构 | 产物 |
+| --- | --- | --- |
+| macOS | arm64 / x64 | `Plexus-<version>-mac-arm64.dmg`、`.zip`；`Plexus-<version>-mac-x64.dmg`、`.zip` |
+| Windows | x64 | `Plexus-<version>-win-x64-setup.exe`（NSIS installer） |
+| Linux | x64 | `Plexus-<version>-linux-x86_64.AppImage`、`Plexus-<version>-linux-amd64.deb` |
+
+**产物可用性：** 只有包含桌面流水线的 tag 才有桌面产物。在桌面流水线合入之前发布的版本（包括 v0.0.19）不包含这些文件；请检查对应 GitHub Release 的 Assets，如果没有桌面安装包，请本地构建或使用包含桌面流水线的新版本。
+
+安装方式：
+
+- **macOS**：打开 `.dmg`（或解压 `.zip`），把 `Plexus.app` 拖进 `/Applications` 后启动。
+- **Windows**：运行 `Plexus-<version>-win-x64-setup.exe` 完成 NSIS 安装。
+- **Linux**：AppImage 执行 `chmod +x` 后运行；deb 用 `sudo apt install ./Plexus-<version>-linux-amd64.deb` 安装，再从应用菜单启动。
+
+**签名是条件启用的，不是默认保证：** 配置了仓库 secrets 时，release 会做 macOS Developer ID 签名 / notarization 和 Windows 签名；当前仓库没有配置这些 secrets，所以本地和 CI 产物是 macOS ad-hoc 签名、Windows 未签名版本，可能触发 Gatekeeper 或 SmartScreen 警告。安装步骤、签名 secrets、本地测试说明和手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)。
+
+### 本地构建与开发
+
+打包后的 App 自带 CLI 和 Next.js dashboard（通过 Electron 自带的 Node runtime 运行），终端用户不需要安装 Node.js，也不需要克隆仓库。从源码构建需要 Node.js `^20.19.0 || >=22.12.0`，并在仓库根目录执行 `npm ci`：
+
+```bash
+npm ci
+
+# 开发 / 本地启动（Electron 会启动或复用 dashboard server）
+npm run dev:desktop      # 构建 desktop TypeScript 后以 dev 模式启动 Electron
+npm run start:desktop    # 优先使用已有生产构建启动 Electron
+
+# 本地打包：产物写入 apps/desktop/release/
+npm run dist:desktop                          # 当前平台 + host 架构
+npm run dist:desktop -- --mac --arm64         # macOS arm64 dmg + zip
+npm run dist:desktop -- --mac --x64           # macOS x64（在 Intel Mac 上构建）
+npm run dist:desktop -- --win --x64           # Windows x64 NSIS installer
+npm run dist:desktop -- --linux --x64         # Linux x64 AppImage + deb
+npm run dist:desktop -- --mac --arm64 --dir   # 未打包的 .app，便于本地 smoke
+```
+
+`npm run dist:desktop -- <args>` 只构建和打包，不会上传或发布（`--publish never`）；打包版只运行生产输出，`--dev` 在打包版中会被忽略。可发布的跨平台产物由 release workflow 在各自原生 runner 上构建；在别的系统上交叉打包只适合做配置检查，原生依赖可能与目标平台不匹配。
+
+### 当前范围与限制
+
+- 桌面 App 是现有 dashboard 的外壳，不包含独立的紧凑菜单栏面板（后续单独跟进）。
+- 不提供 launch at login / 开机自启，也没有内置自动更新；升级方式是安装新的 release 产物。
+- Project-level skill workspaces（项目级技能工作区）不在本次 release 范围内；Plexus 仍只管理用户级配置（project-scoped MCP 文件也暂不支持）。
+- Windows 的 Plexus core 支持仍是 best-effort；macOS arm64 打包产物已做过本地启动 smoke（托盘与单实例交互仍在手动 checklist 中），macOS x64、Windows 和 Linux 的打包产物由 release matrix 构建，尚未在这些平台上手动完成端到端 smoke。完整检查项见 [docs/desktop-release.md](./docs/desktop-release.md) 的手动 smoke checklist。
+- 无托盘支持的环境中可能看不到托盘图标；签名 / notarization 取决于 secrets，配置前产物是 ad-hoc / unsigned。
 
 ## CLI
 
 ```text
-plexus              start the dashboard
-plexus start -p 7777
-plexus detect       list detected agents
-plexus join <url>   clone a team config repo into ~/.config/plexus/team
-plexus pull         pull the configured team repo
-plexus sync         union Plexus + native config and apply to enabled agents
+plexus                       start the dashboard
+plexus start [port] [-p <port>] [--dev|--prod] [--host <host>]
+plexus detect                list detected agents
+plexus join <url>            clone a team config repo into ~/.config/plexus/team
+plexus pull                  pull the configured team repo
+plexus sync                  union Plexus + native config and apply to enabled agents
 plexus sync --prefer codex   use Codex only to resolve native-native conflicts
-plexus status       show team subscription and sync status
+plexus skills check [id] [--json]        check market-installed skills for updates
+plexus skills update <id> [--force]      update one skill and sync its enabled agents
+plexus skills update --all [--force]     update every eligible skill
+plexus status                show team subscription and sync status
 plexus help
 ```
 
@@ -278,35 +407,47 @@ plexus help
 - 每次写入 agent 原生文件前都会创建 snapshot。
 - 共享配置文件采用 partial-write，只改 Plexus 管理的 MCP section。
 - 专用 MCP 文件优先使用 symlink/copy，写入前会 quarantine 原文件。
+- 技能更新默认不覆盖本地修改；确认或 `--force` 后才会替换，并在替换前 snapshot 旧的 canonical bundle 和原生 agent 文件。
+- 技能更新只从记录的上游来源读取 `source.path`，并通过 store → agents 同步分发；不会走 share-all 导入或合并 agent 原生配置。
+- 桌面 App 复用 `~/.config/plexus/` 和同一套 dashboard/API，不创建第二份 store；Electron Chromium profile 也位于 `~/.config/plexus/desktop/`。
 - Debug snapshots 只返回 metadata，不返回文件内容。
 - 导入的 MCP `env` 会以明文存在本地 personal store。
 - 不要在没有审查和脱敏的情况下，把 `~/.config/plexus/personal/` 推到团队 repo。
 
 ## 开发
 
+需要 Node.js `^20.19.0 || >=22.12.0`（`.nvmrc` 固定为 `20.19.6`）。
+
 ```bash
 npm ci
 npm run verify
 ```
 
-常用命令：
+`npm run verify` 包含 Biome 检查、core / CLI / web / desktop / scripts 的单元测试和所有 workspace 构建。常用命令：
 
 ```bash
 npm run check
 npm run test:core
+npm run test:cli
+npm run test:web
+npm run test:desktop
 npm run build --workspace=plexus-agent-config-core
 npm run build --workspace=plexus-agent-config-web
 ```
 
+浏览器级技能更新流和 Electron smoke 测试（`npm run test:e2e`）不在 `verify` 内：先执行 `npm run build` 并安装 Playwright Chromium，再运行测试；Linux 无头环境需要 `xvfb-run -a`。桌面端构建与打包命令见上文「桌面 App」以及 [docs/desktop-release.md](./docs/desktop-release.md)。
+
 ## 当前状态
 
-Plexus 仍处于 alpha 阶段。本地工作流已经可以在 macOS 和 Linux 上使用，但仍有一些限制：
+Plexus 仍处于 alpha 阶段。本地工作流已经可以用于日常使用，桌面 App 的构建与发布流水线也已就绪，但仍有一些限制：
 
-- 暂不管理 project-scoped MCP 文件
+- 技能更新只覆盖 personal store 中从 Skill Market 安装的单技能仓库；team / native-only / 手动创建的技能没有来源记录，不参与市场更新；多技能仓库暂不支持；没有后台定时更新。
+- Project-level skill workspaces（项目级技能工作区）不在本次 release 范围内；project-scoped MCP 文件也暂不管理。
+- 桌面 App 是现有 dashboard 的外壳：暂无独立的紧凑菜单栏面板、launch at login / 开机自启或内置自动更新；签名 / notarization 取决于 secrets（当前产物为 ad-hoc / unsigned）。
+- Windows 支持仍未验证：Plexus core 对 Windows 是 best-effort，桌面产物在 Windows / Linux 上也尚未手动完成端到端 smoke。
 - Dashboard 里的 team config PR proposal 还没做
 - Custom agents 目前只是 instruction-file registry records
 - Rules apply 当前只覆盖内置 agents
-- Windows 支持还未验证
 
 ## License
 
