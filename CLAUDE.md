@@ -128,14 +128,17 @@ Plexus/
 │       │   ├── mirror-panel.tsx
 │       │   ├── rules-panel.tsx
 │       │   ├── settings-panel.tsx
-│       │   ├── skills-editor.tsx
+│       │   ├── skills-editor.tsx  # skills table + update statuses/actions
 │       │   ├── skills-market.tsx
 │       │   ├── sync-button.tsx
 │       │   ├── team-panel.tsx
 │       │   └── ui/
 │       ├── styles/tokens.css
 │       ├── lib/agent-metadata.ts  # shared display names / short labels
+│       ├── lib/skill-updates.ts   # pure update view-model for /skills
 │       ├── lib/version.ts
+│       ├── test/skill-updates.test.ts  # vitest unit tests for the view-model
+│       ├── vitest.config.ts
 │       └── package.json
 ├── packages/
 │   ├── core/                      # all filesystem and sync logic; no React
@@ -306,8 +309,8 @@ normally. Helpers live in `packages/core/src/store/skills.ts`
 (`readSkillSidecar`, `writeSkillSidecar`, `writeSkillSourceMetadata`,
 `computeSkillBundleFingerprint`, `stageSkillBundle`, `commitStagedSkillBundle`).
 Upstream update checks and the safe apply flow live in
-`packages/core/src/market/update.ts` (see 4.9). The dashboard UI for updates is
-tracked in issue #16.
+`packages/core/src/market/update.ts` (see 4.9). The dashboard Skills page
+surfaces those checks and one-click updates (see 4.9 and 6).
 
 An update never overwrites local bundle edits unless `force` is passed. Apply
 resolves the recorded `source.path` (it does not rediscover the repo layout),
@@ -606,12 +609,37 @@ Entry points:
   `GET /api/skills/updates?id=<id>` (one skill)
 - `POST /api/skills/updates` with `{ id, force? }` to update one skill, or
   `{ all: true, force? }` to update every eligible skill
+- Skills page `/skills`: status badges, per-skill Update, Update all, and
+  refresh-after-update (see below)
 - `plexus skills check [id] [--json]`
 - `plexus skills update <id> [--force]`
 - `plexus skills update --all [--force]`
 
 Core functions: `checkSkillUpdate(id)`, `checkSkillUpdates()`,
 `applySkillUpdate({ id, force })`, `applySkillUpdates({ force })`.
+
+Skills page UI: `apps/web/components/skills-editor.tsx` merges
+`GET /api/skills/effective` with `GET /api/skills/updates` through the pure
+view-model in `apps/web/lib/skill-updates.ts` (unit-tested in
+`apps/web/test/skill-updates.test.ts`). The panel checks updates on mount and
+on Refresh; per-row status is one of update available, local modified, up to
+date, untracked, check failed, or checking. Team/native effective rows and
+personal skills without recorded source (`no-source`) are untracked: they show
+why they cannot be updated and never offer an Update action. Update-available
+rows send `{ id }`; locally modified rows open an explicit confirmation naming
+the skill (and whether upstream also moved) before sending `{ id, force: true }`.
+Update all is planned from the same view: it covers update-available and
+modified rows, calls `{ all: true }` when every eligible skill is clean, and
+only calls `{ all: true, force: true }` after a confirmation dialog lists every
+skill whose local changes force could replace (modified rows, plus locally
+modified rows whose check failed, since apply retries their upstream check).
+Batch results report updated, unchanged, failed, sync-failed, and skipped
+(local-modified vs untracked) entries; single results distinguish updated,
+unchanged, sync-failed (store written, agent sync failed), and failed without
+writes. Every update attempt refreshes effective rows and update checks. The
+existing add/delete/toggle actions, `/api/sync`, and the Dashboard Sync CTA
+remain unchanged — the update action is additive. All Skills page copy is
+localized in English and Chinese.
 
 Check model (one entry per personal skill, including untracked ones):
 
@@ -647,7 +675,7 @@ Apply behavior:
    `sync-failed` with `updated: true` and the backup path.
 
 Out of scope: multi-skill repositories and updating skills with no tracked
-source. The dashboard UI is issue #16.
+source.
 
 `POST /api/skills/updates` status codes: `404` unknown skill, `409` local
 modifications without `force`, `422` invalid/missing source or `SKILL.md`,
@@ -822,16 +850,35 @@ Current behavior:
 
 Component: `apps/web/components/skills-editor.tsx`.
 
-Current behavior mirrors MCP:
+Current behavior mirrors MCP, plus the market update workflow:
 
 - rows come from `getEffectiveSkills()`
 - native rows promote to personal on toggle
 - personal rows can be created/deleted
 - team rows are read-only in the UI
 - created skills generate `SKILL.md` frontmatter automatically
+- a "Market updates" panel checks `GET /api/skills/updates` on mount and via
+  Refresh; per-row badges show update available, local modified, up to date,
+  untracked, check failed, or checking, together with commit/range hints
+- update-available rows offer a one-click Update; locally modified rows offer
+  Update…/Reset… and require an explicit confirmation dialog before sending
+  `force: true`; untracked rows offer no update and explain why
+- Update all updates every eligible skill (update-available plus modified,
+  with a confirmation dialog listing every skill whose local edits could be
+  replaced before any force write, including locally modified rows whose check
+  failed) and reports updated / unchanged / failed / skipped counts; both
+  single and batch outcomes include sync failures after a store write
+- after any update the page refreshes effective rows and update checks; a
+  native-to-personal promotion also re-checks statuses
+- English and Chinese copy is built into the component via `useLanguage()`
+- the add/delete/toggle flows and the Dashboard Sync CTA remain unchanged
 
-Update status badges and one-click updates are not wired into this page yet
-(issue #16); the core, API, and CLI flow in 4.9 is available in the meantime.
+The pure merge/planning/result-parsing logic lives in
+`apps/web/lib/skill-updates.ts` and is covered by
+`apps/web/test/skill-updates.test.ts` (`npm run test -w
+plexus-agent-config-web`). It includes the safety rule that team/native rows
+and personal skills without a check result or recorded source are treated as
+untracked and never offer an update.
 
 ### Market `/market`
 
@@ -848,8 +895,8 @@ combine `topic:` qualifiers), caps the list at 150, and paginates it in memory
 message. Install also records source provenance and a bundle fingerprint in
 `.plexus.json` while leaving `SKILL.md` frontmatter untouched; the commit SHA
 is resolved best-effort. Update checks and safe updates are exposed through
-core, `/api/skills/updates`, and `plexus skills ...` (see 4.9); the dashboard
-Skills page UI is issue #16.
+core, `/api/skills/updates`, `plexus skills ...`, and the Skills page update
+panel (see 4.9 and 6).
 
 ### Mirror `/mirror`
 
@@ -1046,12 +1093,20 @@ npm run test
 npm run test:core
 npm run test:cli
 npm run test:desktop
+npm run test:scripts
+npm run test -w plexus-agent-config-web  # Skills page update view-model
 npm run check        # biome check
 npm run verify       # biome + core/cli/desktop/script tests + all builds
 npm run bump:patch
 npm run release:patch
 npm run ship -- "<subject>"
 ```
+
+The Skills page update view-model is unit-tested in
+`apps/web/test/skill-updates.test.ts` (`npm run test -w
+plexus-agent-config-web`, also picked up by `npm run test`). That script is not
+part of `npm run verify` yet; browser-level coverage and the remaining test
+command wiring are tracked in issue #19.
 
 `scripts/ship.mjs` is the one-shot release path:
 
@@ -1147,6 +1202,12 @@ cd /path/to/Plexus
 npm run verify
 ```
 
+Web changes should also run the web unit tests (not yet included in `verify`):
+
+```bash
+npm run test -w plexus-agent-config-web
+```
+
 Sanity-test a running dev server:
 
 ```bash
@@ -1236,9 +1297,9 @@ Current limitations:
 - Team subscription can clone/pull/status, but PR proposal and conflict
   workflows are manual.
 - Custom agents are instruction-file registry records only.
-- Skill update checks and safe updates exist in core, CLI, and
-  `/api/skills/updates`, but the dashboard Skills page does not surface them
-  yet (issue #16).
+- Skill update statuses and one-click updates are surfaced on the Skills page
+  through a pure client-side view-model; browser-level coverage of that flow is
+  still tracked in issue #19.
 - Skill updates cover single-skill tracked repos through the recorded
   `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
@@ -1329,6 +1390,9 @@ Recently important fixes that must not regress:
 | Rules API | `apps/web/app/api/rules/route.ts` |
 | Rules UI | `apps/web/components/rules-panel.tsx` |
 | Skill updates API | `apps/web/app/api/skills/updates/route.ts` |
+| Skills page UI (update statuses, actions, i18n) | `apps/web/components/skills-editor.tsx` |
+| Skill update view-model (pure merge/planning/result parsing) | `apps/web/lib/skill-updates.ts` |
+| Skill update view-model tests | `apps/web/test/skill-updates.test.ts` |
 | Refactor docs | `docs/refactor/` |
 
 ---
