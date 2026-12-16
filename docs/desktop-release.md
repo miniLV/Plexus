@@ -93,8 +93,8 @@ running window; quitting via the OS session/signal still stops the server.
 
 ## Local Build
 
-Prerequisites: Node.js 20 or newer (validated with Node 22), npm, and `npm ci`
-at the repository root.
+Prerequisites: Node.js `^20.19.0 || >=22.12.0` (`.nvmrc` pins `20.19.6`;
+validated with Node 22.23.2), npm, and `npm ci` at the repository root.
 
 ```bash
 npm ci
@@ -262,29 +262,124 @@ For App Store Connect API key notarization locally, set `APPLE_API_KEY`,
 
 ## Release Workflow
 
-`.github/workflows/release-desktop.yml` builds and attaches desktop artifacts:
+Release automation has one entry point:
+`.github/workflows/publish-npm.yml` (display name `release`). It runs on
+`vX.Y.Z` tag pushes and on manual `workflow_dispatch` with an existing tag; see
+the [npm release notes](./marketing/npm-release.md) for the npm side.
 
-- **Triggers:** pushing a `vX.Y.Z` tag or manual `workflow_dispatch` with an
-  existing tag.
-- **Matrix:** `macos-latest` arm64, `macos-15-intel` x64, `windows-latest` x64
-  (`nsis`), `ubuntu-latest` x64 (`AppImage`, `deb`).
-- **Build:** Node 22, `npm ci`, Electron caches under `.cache/` (cached by
-  `actions/cache`), then `npm run dist:desktop -- <target args>`.
-- **Artifacts:** uploaded as workflow artifacts per matrix entry, then a
-  publish job downloads them and runs `gh release upload <tag> --clobber`.
-  `release.yml` normally creates the GitHub Release; the publish job waits for
-  it and creates it if necessary.
-- **Signing secrets:** mapped from the GitHub Secrets table above per platform;
-  empty secrets produce unsigned/ad-hoc artifacts.
+> **Filename is load-bearing.** npm Trusted Publishing for
+> `plexus-agent-config` is configured for workflow filename
+> `.github/workflows/publish-npm.yml` (issue #1). npm validates the entry/calling
+> workflow filename, so this file must stay the tag/dispatch entry that runs the
+> npm publish job. Do not rename it, do not move npm publish into a reusable
+> `workflow_call` workflow invoked from another entry (for example
+> `release.yml`), and do not add tag triggers to `release.yml` or
+> `release-desktop.yml`. If a different entry workflow is ever required, update
+> the npm Trusted Publisher setting first, then rename the workflow.
 
-Version syncing: `scripts/version-files.mjs` is the single list of versioned
-manifests (root, `apps/web`, `apps/desktop`, `packages/core`, `packages/cli`)
-and internal exact pins. `scripts/bump.mjs`, `scripts/release-commit.mjs`, and
+Pipeline (all jobs run in one workflow run, so artifacts are shared and there is
+a single `release-<tag>` concurrency group with `cancel-in-progress: false`):
+
+1. **resolve** — validates `vX.Y.Z`, fetches tags, and checks that the tag's
+   `package.json` version matches the tag.
+2. **verify** — reusable `_verify.yml` on Ubuntu Node 20.x/22.x and macOS Node
+   22.x: `npm ci`, `npm run verify` (biome + all unit suites + builds), then
+   `npm run typecheck`.
+3. **e2e** — reusable `_e2e.yml` on `ubuntu-24.04` Node 22.x: builds the
+   workspaces, installs Chromium + Xvfb + Electron runtime libraries, and runs
+   `xvfb-run -a npm run test:e2e` (Playwright web flow + Electron smoke). This
+   is a required release gate and stays out of `npm run verify`.
+4. **desktop** — reusable `release-desktop.yml`, four-platform matrix:
+   - `macos-latest` arm64 → `Plexus-<version>-mac-arm64.dmg` + `.zip`
+   - `macos-15-intel` x64 → `Plexus-<version>-mac-x64.dmg` + `.zip`
+   - `windows-latest` x64 → `Plexus-<version>-win-x64-setup.exe` (NSIS)
+   - `ubuntu-latest` x64 → `Plexus-<version>-linux-x86_64.AppImage` + `.deb`
+
+   Each job runs `npm run dist:desktop -- <args>`, asserts its expected
+   non-empty artifacts with `scripts/release-assets.mjs check-platform`, and
+   uploads a unique `desktop-<name>` workflow artifact. Signing secrets are
+   mapped per platform; empty secrets produce ad-hoc/unsigned artifacts.
+5. **npm** — runs only after verify, e2e, and desktop success. Uses Node 24.x +
+   `id-token: write` for Trusted Publishing, syncs versions from the tag
+   (`scripts/bump.mjs`), runs `npm ci`, and calls `npm run release:npm`
+   (`release-npm.mjs --publish`). The script re-runs browser-free
+   `npm run verify`, packs/inspects/smoke-tests the tarball, publishes
+   idempotently (skips an already published version), waits for the registry,
+   and smoke-installs the published package. On manual dispatch it overlays
+   `release-npm*.mjs` + `version-files.mjs` from the default branch.
+6. **github-release** — reusable `release.yml`, runs only after npm success:
+   - downloads all `desktop-*` artifacts and asserts the exact 7-file set;
+   - writes `SHA256SUMS.txt` (sha256sum-compatible, deterministic order) and
+     re-computes every hash to verify it;
+   - creates or updates the GitHub Release;
+   - runs `scripts/verify-release.mjs` **before** attaching assets (a backdated
+     release is deleted/recreated by that guard, which would drop assets);
+   - uploads all artifacts + `SHA256SUMS.txt` once with
+     `gh release upload --clobber`;
+   - lists release assets and asserts they are exactly the expected 8 names
+     (7 artifacts + `SHA256SUMS.txt`).
+
+`release.yml` and `release-desktop.yml` are `workflow_call`-only helpers; they
+have no tag or dispatch triggers of their own.
+
+### CI
+
+`.github/workflows/ci.yml` runs on pull requests to `master` and pushes to
+`master`:
+
+- `verify` matrix: Ubuntu 20.19.6 (minimum/`.nvmrc`), Ubuntu 20.x/22.x, and
+  macOS 20.x/22.x (required), plus Windows 22.x (advisory). Each leg runs the
+  full `npm run verify` followed by `npm run typecheck`, with
+  `ELECTRON_SKIP_BINARY_DOWNLOAD=1` (verify never launches Electron).
+- `e2e` on `ubuntu-24.04` Node 22.x (required): Chromium + Electron runtime
+  libraries, `xvfb-run -a npm run test:e2e`, and Playwright output uploaded on
+  failure.
+- `e2e-advisory` on macOS/Windows Node 22.x (`advisory: true`); hosted-runner
+  GUI/tray quirks stay visible without becoming required gates.
+- Caches: npm (setup-node), `.cache/electron` + `.cache/electron-builder`
+  (Electron/electron-builder downloads), and `.cache/ms-playwright` (Playwright
+  browsers), keyed by OS/arch/lockfile. Workspace `.cache/` paths keep the
+  workflow portable across Linux/macOS/Windows; `apt-get`/`xvfb-run` are
+  Linux-only steps.
+- Reusable workflows `_verify.yml` and `_e2e.yml` apply `continue-on-error`
+  inside the job (`inputs.advisory`) because GitHub Actions does not allow
+  `continue-on-error` on a caller job that uses `uses:`.
+
+### Recovery And Re-dispatch
+
+Re-run the workflow or `workflow_dispatch` `publish-npm.yml` with the same tag:
+verify/E2E and desktop builds run again; `release-npm.mjs` skips publishing an
+already published version but still verifies/smokes it; release assets are
+replaced with `--clobber` and then checked. The tag must include this
+desktop/release pipeline (v0.0.20+) because the desktop matrix and
+release-asset guard run from the tagged tree; pre-#20 tags cannot be rebuilt
+through the orchestrator.
+
+### Signing And What Is Verified Without Secrets
+
+No signing secrets are configured yet. The pipeline must stay green with
+ad-hoc/unsigned artifacts (partial Apple credentials still fail loudly):
+
+- Automated in CI: expected artifact names and non-empty files per platform
+  (7-file set), `SHA256SUMS.txt` generation + verification, GitHub Release
+  asset-name set, npm tarball/registry smoke, and the Electron
+  launch/routes/hide/quit smoke plus the Playwright web flow.
+- Not verified without secrets or real hardware: Gatekeeper acceptance
+  (`spctl`), Developer ID chain/team identity, notarization/stapling,
+  Authenticode publisher/chain/timestamp and SmartScreen reputation, installer
+  UX, and OS-specific tray/desktop integration. `SHA256SUMS.txt` proves transfer
+  integrity, not publisher authenticity. Run the manual smoke checklist below
+  for each release; the desktop build logs its signing plan via
+  `apps/desktop/scripts/package.mjs` (`macOS signing: ad-hoc`, `Windows signing:
+  disabled`, or the enabled modes).
+
+### Version Syncing
+
+`scripts/version-files.mjs` is the single list of versioned manifests (root,
+`apps/web`, `apps/desktop`, `packages/core`, `packages/cli`) and internal exact
+pins. `scripts/bump.mjs`, `scripts/release-commit.mjs`, and
 `scripts/release-npm.mjs` all use it, so `apps/desktop/package.json` and its
 `plexus-agent-config` pin stay on the monorepo version.
-
-`release.yml` and `publish-npm.yml` remain separate workflows; aligning release
-gating/checksums across workflows is tracked in issue #20.
 
 ## Manual Smoke Checklist
 
@@ -374,3 +469,42 @@ ad-hoc build without signing secrets):
   and Windows artifacts come from their native runners (`ubuntu-latest`,
   `windows-latest`).
 - macOS x64 is built on `macos-15-intel`; it was not run locally.
+
+## CI And Release Automation Verification (Issue #20)
+
+What was verified locally while implementing the CI/release pipeline (macOS
+arm64, Node 22.23.2 unless noted; no signing secrets, no tag/release/publish):
+
+- `npm ci` accepts the aligned `package.json`/`package-lock.json` metadata
+  (`engines.node`, `yaml` test dependency).
+- `npm run verify` passes on Node 22.23.2 and on Node 24.18.0 (the npm publish
+  job uses Node 24); all suites pass (core 127, CLI 46, web 57, desktop 127,
+  scripts 76) and all builds succeed.
+- `npm run typecheck` passes; `npm run test:e2e` passes (10 Playwright web tests
+  + 1 Electron smoke test).
+- `npm run release:npm:dry` passes end to end without publishing: verify, pack,
+  tarball inspection, local install, `plexus help`/`detect`, and packaged
+  dashboard HTTP 200. This caught and verified the fix for a pre-existing
+  packaging bug where `scripts/bundle-npm-deps.mjs` rewrote bare core imports
+  only in `dist/bin.js`, leaving `dist/skills.js` unimportable after install.
+- `scripts/release-assets.test.mjs` (28 tests) covers the 7-artifact set,
+  per-platform checks, `SHA256SUMS.txt` generation/verification/tamper
+  detection, release asset-name assertions, and CLI exit codes.
+- `scripts/bundle-npm-deps.test.mjs` (5 tests) covers rewriting and detecting
+  bare core specifiers in all compiled CLI modules.
+- `scripts/workflows.test.mjs` (17 tests) parses all workflow YAML and asserts
+  the single release entry (`publish-npm.yml`), Trusted Publishing job
+  placement, verify/E2E/desktop/npm/release gating, caches, Linux-only
+  Xvfb/apt steps, timestamp-before-upload ordering, one upload call, and the
+  Node toolchain files.
+- `actionlint` v1.7.12 (local tool, not a repo dependency) reports no issues for
+  `.github/workflows/*.yml`; `git diff --check` is clean.
+
+Not verified locally (needs GitHub-hosted runs or credentials): the full CI
+matrix on GitHub runners (Ubuntu 20.19.6/20.x/22.x, macOS 20.x/22.x, advisory
+Windows), the Linux Xvfb E2E dependency install on `ubuntu-24.04`,
+macOS/Windows advisory E2E, the four-platform desktop package matrix, an actual
+`workflow_dispatch` recovery run, npm Trusted Publishing publish, GitHub Release
+asset upload, and signing/notarization/Gatekeeper/SmartScreen acceptance. The
+first real tag after this merges (v0.0.20+) will be the first end-to-end
+exercise; pre-#20 tags cannot be rebuilt through the orchestrator.

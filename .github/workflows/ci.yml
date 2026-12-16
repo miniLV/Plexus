@@ -1,48 +1,65 @@
 name: ci
 
 on:
-  push:
-    branches: [master]
   pull_request:
     branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-test:
-    name: build + test (${{ matrix.os }} / node ${{ matrix.node }})
+  verify:
+    name: verify (${{ matrix.os }} / node ${{ matrix.node }})
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        node: ["20.x", "22.x"]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
+        include:
+          # Prove the minimum supported Node (.nvmrc / engines.node) as well as
+          # the latest 20.x and 22.x patch releases.
+          - { os: ubuntu-latest, node: "20.19.6", advisory: false }
+          - { os: ubuntu-latest, node: "20.x", advisory: false }
+          - { os: ubuntu-latest, node: "22.x", advisory: false }
+          - { os: macos-latest, node: "20.x", advisory: false }
+          - { os: macos-latest, node: "22.x", advisory: false }
+          # Windows is best-effort in Plexus: keep signal without blocking.
+          - { os: windows-latest, node: "22.x", advisory: true }
+    uses: ./.github/workflows/_verify.yml
+    with:
+      os: ${{ matrix.os }}
+      node: ${{ matrix.node }}
+      advisory: ${{ matrix.advisory }}
 
-      - name: Setup Node ${{ matrix.node }}
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
+  # Required browser E2E + Electron smoke gate on Linux under Xvfb.
+  e2e:
+    name: e2e + Electron smoke (ubuntu-24.04 / node 22.x)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_e2e.yml
+    with:
+      os: ubuntu-24.04
+      node: "22.x"
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Biome check (lint + format)
-        run: npx biome check .
-
-      - name: Build core
-        run: npm run build:core
-
-      - name: Test core
-        run: npm run test:core
-
-      - name: Build web
-        run: npm run build -w plexus-agent-config-web
-
-      - name: Typecheck workspaces
-        run: npm run typecheck
+  # Advisory cross-platform E2E signal. Hosted macOS/Windows runners can expose
+  # tray/display/symlink quirks; keep the signal visible without making the
+  # best-effort Windows platform a required gate.
+  e2e-advisory:
+    name: e2e advisory (${{ matrix.os }} / node 22.x)
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    uses: ./.github/workflows/_e2e.yml
+    with:
+      os: ${{ matrix.os }}
+      node: "22.x"
+      advisory: true

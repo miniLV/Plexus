@@ -256,14 +256,26 @@ function inspectTarball(tarball, version) {
     'published manifest must include "vendor/**/*" in files',
   );
 
+  // Every compiled CLI module (bin.js, skills.js, any future split) must be
+  // rewritten to the vendored core; a bare import here only fails later when
+  // the installed tarball is executed.
+  const cliDistFiles = listing.filter(
+    (path) => path.startsWith("package/dist/") && path.endsWith(".js"),
+  );
+  assert(cliDistFiles.length > 0, "tarball is missing compiled CLI modules");
+  for (const path of cliDistFiles) {
+    const content = tarText(tarball, path);
+    assert(
+      !content.includes('"plexus-agent-config-core"') &&
+        !content.includes("'plexus-agent-config-core'"),
+      `${path} still imports core as a bare package`,
+    );
+  }
+
   const bin = tarText(tarball, "package/dist/bin.js");
   assert(
     bin.includes("../vendor/plexus-agent-config-core/dist/index.js"),
     "CLI bundle must import vendored core",
-  );
-  assert(
-    !bin.includes('"plexus-agent-config-core"') && !bin.includes("'plexus-agent-config-core'"),
-    "CLI bundle still imports core as a bare package",
   );
 
   assert(!existsSync(resolve(ROOT, "packages/cli/vendor")), "postpack did not clean vendor/");
@@ -274,6 +286,10 @@ function inspectTarball(tarball, version) {
   assert(
     !existsSync(resolve(ROOT, "packages/cli/bin.js.prepack-backup")),
     "postpack did not clean dist/bin.js backup",
+  );
+  assert(
+    !existsSync(resolve(ROOT, "packages/cli/dist.prepack-backup")),
+    "postpack did not clean the dist backup",
   );
 }
 

@@ -77,7 +77,8 @@ Plexus/
 ├── package-lock.json
 ├── tsconfig.base.json             # strict shared TS config
 ├── biome.json                     # formatter/linter config
-├── .nvmrc                         # Node 20
+├── .nvmrc                         # Node 20.19.6 (supported: ^20.19.0 || >=22.12.0)
+├── .github/workflows/             # ci.yml + publish-npm.yml release orchestrator (+ reusable helpers)
 ├── README.md
 ├── CLAUDE.md                      # this file
 ├── AGENTS.md                      # agent-facing instructions if present
@@ -180,6 +181,9 @@ Plexus/
 └── scripts/
     ├── bump.mjs                   # synchronized patch bump
     ├── version-files.mjs          # shared versioned manifests + internal pins
+    ├── release-assets.mjs         # artifact set + SHA256SUMS + release asset-name guards
+    ├── release-npm.mjs            # verified npm pack/publish gate
+    ├── verify-release.mjs         # GitHub Release timestamp guard
     ├── release-commit.mjs
     └── ship.mjs                   # verify + bump + commit + tag + push
 ```
@@ -1076,10 +1080,18 @@ Packaged builds are self-contained: end users need no system Node.
   `--publish never`; artifacts land in `apps/desktop/release/`. It reuses the
   Electron installed by `npm ci` when the target platform/arch/version matches
   the host; otherwise electron-builder downloads the matching Electron.
-- `.github/workflows/release-desktop.yml` builds macOS arm64/x64, Windows x64
-  (NSIS), and Linux x64 (AppImage + deb) on tags/dispatch and uploads them to the
-  GitHub Release. Signing secrets are mapped per platform; empty secrets keep
-  the builds unsigned. `release.yml` still creates the GitHub Release.
+- Release automation is orchestrated by `.github/workflows/publish-npm.yml`
+  (display name `release`), the single `v*.*.*` tag / `workflow_dispatch` entry.
+  It runs the reusable verify matrix (`_verify.yml`) and required Ubuntu E2E gate
+  (`_e2e.yml`), builds the 4-platform desktop matrix through reusable
+  `release-desktop.yml` (macOS arm64/x64, Windows x64 NSIS, Linux x64 AppImage +
+  deb), publishes npm (idempotently), then calls reusable `release.yml` to
+  create/update the GitHub Release, assert the 7-file artifact set, generate and
+  verify `SHA256SUMS.txt`, verify the release timestamp before upload, upload
+  artifacts + checksums once with `--clobber`, and assert the 8 asset names.
+  Signing secrets are mapped per platform; empty secrets keep the builds
+  ad-hoc/unsigned. `publish-npm.yml` keeps its filename because npm Trusted
+  Publishing is configured for it (see below).
 - `scripts/version-files.mjs` is the single source of truth for versioned
   manifests and internal pins; `bump.mjs`, `release-commit.mjs`, and
   `release-npm.mjs` all use it (desktop included).
@@ -1224,9 +1236,10 @@ Web tests (`npm run test:web`) cover the Skills update view-model
 `npm run verify`.
 
 Browser/Electron E2E is deliberately **not** part of `npm run verify`:
-`scripts/release-npm.mjs` runs `verify` in the npm publish workflow without
-Chromium/Xvfb, and CI wiring is tracked in issue #20. E2E runs against
-production build output (`npm run build`) and needs Playwright's Chromium:
+`scripts/release-npm.mjs` runs `verify` inside the npm publish job without
+Chromium/Xvfb; E2E runs as a separate required gate in CI and the release
+pipeline instead. E2E runs against production build output (`npm run build`)
+and needs Playwright's Chromium:
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
@@ -1249,10 +1262,15 @@ npm run test:e2e                   # web + desktop projects, workers=1
 - Helpers fail with a build hint when `apps/web/.next`, `packages/*/dist`, or
   `apps/desktop/dist` are missing. `npm run test:all` runs `verify` (which
   builds) and then `test:e2e`.
-- CI recipe for #20: Node matrix latest 20.x/22.x, `npm ci`, `npm run verify`,
-  install Chromium (`--with-deps` on Linux), then `npm run test:e2e` (Linux
-  desktop under `xvfb-run -a`); cache `PLAYWRIGHT_BROWSERS_PATH`, Electron's
-  download cache, and npm. E2E is not wired into `.github/workflows/ci.yml` yet.
+- CI wiring (`.github/workflows/ci.yml`): the `verify` matrix runs the full
+  `npm run verify` + `npm run typecheck` on Ubuntu 20.19.6/20.x/22.x and macOS
+  20.x/22.x (required) plus Windows 22.x (advisory). A separate required `e2e`
+  job on `ubuntu-24.04` installs Chromium + Electron runtime libs, builds, and
+  runs `xvfb-run -a npm run test:e2e`; macOS/Windows E2E jobs are advisory.
+  Caches cover npm, `.cache/electron`, `.cache/electron-builder`, and
+  `.cache/ms-playwright`. The release-asset guards and workflow topology are
+  covered by `npm run test:scripts` (`scripts/release-assets.test.mjs`,
+  `scripts/workflows.test.mjs`).
 
 `scripts/ship.mjs` is the one-shot release path:
 
@@ -1278,12 +1296,55 @@ Desktop release steps (see `docs/desktop-release.md`):
 
 1. `npm run dist:desktop -- --<platform> --<arch>...` builds and packages the
    current platform/arch into `apps/desktop/release/`.
-2. `.github/workflows/release-desktop.yml` runs on `vX.Y.Z` tags (and manual
-   dispatch) for macOS arm64/x64, Windows x64, and Linux x64, then uploads the
-   artifacts to the GitHub Release with `gh release upload`.
+2. Push a `vX.Y.Z` tag (or run `workflow_dispatch` on `publish-npm.yml` with an
+   existing tag). `.github/workflows/publish-npm.yml` is the single release
+   orchestrator: resolve tag → verify matrix + required E2E → 4-platform desktop
+   artifacts (`release-desktop.yml`) → npm publish (Trusted Publishing) →
+   GitHub Release + `SHA256SUMS.txt` + asset assertions (`release.yml`).
 3. Signing is optional: configure the secrets from `docs/desktop-release.md`
    to enable Developer ID signing + notarization (macOS) and Authenticode
-   signing (Windows). Without them, builds are ad-hoc/unsigned and still pass.
+   signing (Windows). No secrets are currently configured; empty secrets produce
+   ad-hoc/unsigned builds, and no signing secrets are required for verify or E2E.
+
+### CI/CD Quality Gates
+
+- `.github/workflows/ci.yml` runs on PRs and pushes to `master`:
+  - `verify` matrix calls reusable `_verify.yml` on Ubuntu 20.19.6 / 20.x / 22.x
+    and macOS 20.x / 22.x (required) plus Windows 22.x (advisory). Each leg runs
+    `npm run verify` followed by `npm run typecheck`; Electron's binary download
+    is skipped there (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`).
+  - `e2e` calls reusable `_e2e.yml` on `ubuntu-24.04` (required): builds the
+    workspaces, installs Chromium + Xvfb + Electron runtime libs (GTK3,
+    libnotify, libsecret, xss/xtst, xdg-utils), runs
+    `xvfb-run -a npm run test:e2e`, and uploads traces on failure.
+  - `e2e-advisory` runs the same E2E workflow on macOS/Windows with
+    `advisory: true`; hosted-runner GUI/tray quirks stay visible without
+    becoming required gates.
+- Reusable workflows are `_verify.yml`, `_e2e.yml`, `release-desktop.yml`, and
+  `release.yml`. `continue-on-error` is applied inside the reusable verify/E2E
+  jobs (`inputs.advisory`) because GitHub Actions does not allow it on a caller
+  job that uses `uses:`.
+- **npm Trusted Publishing constraint:** npm is configured for workflow filename
+  `.github/workflows/publish-npm.yml` (issue #1). npm validates the entry/calling
+  workflow filename, so `publish-npm.yml` must stay the tag/manual-dispatch entry
+  that runs the global `npm run release:npm` job. Do not rename it, do not move
+  npm publish into a `workflow_call` helper invoked from `release.yml`, and do
+  not add tag triggers to `release.yml` or `release-desktop.yml` (duplicate tag
+  runs would race and could publish twice). `release.yml` and
+  `release-desktop.yml` are `workflow_call`-only helpers called from
+  `publish-npm.yml`.
+- Release publishing is gated on `verify`, `e2e`, and desktop artifact success;
+  the `npm` job runs only after the desktop matrix, and `github-release` only
+  after npm. Concurrency is a single `release-<tag>` group with
+  `cancel-in-progress: false`, and re-dispatch is idempotent (npm skips an
+  already published version; release uploads use `--clobber`).
+- `publish-npm.yml` runs `node scripts/bump.mjs <version>` before `npm ci` on
+  the tag (and overlays `release-npm*.mjs` + `version-files.mjs` from the
+  default branch on manual dispatch). The publish job uses Node 24.x.
+- `scripts/release-assets.mjs` owns the expected 7-file desktop set, generated +
+  verified `SHA256SUMS.txt`, per-platform artifact checks, and the exact 8-asset
+  Release check; its logic and the workflow topology are tested by
+  `scripts/release-assets.test.mjs` and `scripts/workflows.test.mjs`.
 
 ---
 
@@ -1326,19 +1387,18 @@ Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.g
 
 ### Node Version
 
-Use Node 20 from nvm. The user's default PATH may point to an older Node.
+Supported Node versions are `^20.19.0 || >=22.12.0` (root `engines.node`; Vite 8
+requires this floor). `.nvmrc` pins Node `20.19.6`; Node 20.17 is too old (it
+fails loading the web Vitest config) and must not be used. Node 22.12+ and
+Node 24 also work; local validation used Node 22.23.2
+(`export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"`), and the npm
+publish job uses Node 24 for Trusted Publishing (Node >= 22.14, npm >= 11.5.1).
+Node 22 is not required locally — Node 20.19.6 from `.nvmrc` is the supported
+default.
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$PATH"
 ```
-
-**Current requirement note (issue #19):** the web test toolchain (Vite 8 via
-Vitest 4) requires Node `^20.19.0 || >=22.12.0`; Node 20.17 fails loading the
-web Vitest config. Local validation for the skill-updates/desktop test work used
-Node **22.23.2** (`export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"`).
-`.nvmrc` (still `20`) and root `engines.node` (still `>=18.17`) were **not**
-changed in issue #19; aligning the project-wide Node policy is a separate
-follow-up (relevant to #20's CI matrix).
 
 ### Dev Server
 
@@ -1426,6 +1486,11 @@ The E2E harness uses temporary HOME directories and ephemeral loopback ports,
 never port 7777; it intercepts `/api/skills/updates` in the web flow and does
 not navigate `/market` in the Electron smoke, so no test calls live GitHub.
 
+Workflow YAML can be checked with any YAML parser or `actionlint` (not a repo
+dependency); the release-asset guards and workflow topology are covered by
+`npm run test:scripts` (`scripts/release-assets.test.mjs`,
+`scripts/workflows.test.mjs`).
+
 For desktop packaging changes, also run the unit tests and an unsigned local
 package smoke:
 
@@ -1506,8 +1571,9 @@ Current limitations:
   workflows are manual.
 - Custom agents are instruction-file registry records only.
 - Skill update statuses and one-click updates are covered at the view-model,
-  API-route, and browser (Playwright) layers. E2E is not wired into CI yet
-  (#20), so `npm run verify` alone does not run the browser/Electron flows.
+  API-route, and browser (Playwright) layers. Browser/Electron E2E runs in CI
+  and the release gate as a separate job, so `npm run verify` alone still does
+  not run those flows.
 - Skill updates cover single-skill tracked repos through the recorded
   `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
@@ -1515,27 +1581,35 @@ Current limitations:
 - Project-scoped MCP files are not managed.
 - Secrets are plaintext in the local store.
 - Packaged `npx plexus` distribution is not fully hardened.
-- Windows is unverified.
+- Windows is best-effort: the Windows verify and E2E CI jobs are advisory, and
+  packaged Windows builds are not manually verified yet.
 - No signing/notarization secrets are configured yet, so published desktop
   artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
-  are added (partial Apple credentials fail the macOS job by design).
+  are added (partial Apple credentials fail the macOS job by design). CI can
+  verify artifact names, checksums, and release asset lists, but Gatekeeper
+  acceptance, notarization/stapling, Authenticode chain/SmartScreen, and
+  installer UX require signing secrets and/or real hardware.
 - The tray menu and window lifecycle are automated via Playwright `_electron`
   on macOS (plus the dev-shell/package smoke); Windows/Linux packaged builds
-  come from the release workflow but are not manually verified yet, and the
-  Linux desktop E2E needs Xvfb + Electron runtime libs. Tray creation degrades
-  gracefully (no tray icon) when the host has no tray/AppIndicator host.
+  come from the release workflow but are not manually verified yet. Linux
+  desktop E2E runs under Xvfb with Electron runtime libs installed by CI; tray
+  creation degrades gracefully (no tray icon) when the host has no
+  tray/AppIndicator host.
 - Browser/Electron E2E requires a prior `npm run build` plus Playwright's
-  Chromium download; it is intentionally kept out of `npm run verify` until
-  #20 wires CI and release gates.
-- `.nvmrc`/root `engines` still advertise Node 20/`>=18.17`, while Vitest 4 /
-  Vite 8 need Node `>=20.19` or `>=22.12`; local validation used Node 22.23.2.
-  Aligning the Node support policy is a follow-up outside issue #19.
+  Chromium download; it is intentionally kept out of `npm run verify` and runs
+  as a separate required CI/release job (macOS/Windows E2E jobs are advisory).
+- Node support is `^20.19.0 || >=22.12.0` (Vite 8); `.nvmrc` pins `20.19.6`.
+  Node 20.17 is unsupported. CI tests Node 20.19.6/20.x/22.x; local validation
+  used Node 22.23.2.
 - The desktop shell has no compact menu bar panel, launch-at-login, or
   auto-update (explicitly out of scope for the shell).
-- The release workflows are still independent (`release.yml` creates the
-  GitHub Release, `release-desktop.yml` attaches desktop artifacts,
-  `publish-npm.yml` publishes npm): there is no cross-workflow test gate,
-  checksum manifest, or single release orchestrator yet (issue #20).
+- Release automation is a single orchestrator (`publish-npm.yml`), gated on
+  verify + E2E and desktop builds, with `SHA256SUMS.txt` and release asset
+  assertions. Recovery re-dispatch rebuilds the full pipeline and targets tags
+  that include the desktop/release pipeline (v0.0.20+); pre-#20 tags cannot be
+  rebuilt through the orchestrator because they predate the desktop workflow.
+  `publish-npm.yml` cannot be renamed without reconfiguring npm Trusted
+  Publishing.
 - macOS DMG creation needs a host where `hdiutil` can create disk images; use
   `--mac zip` or `--dir` in restricted sandboxes.
 
@@ -1572,6 +1646,23 @@ Recently important fixes that must not regress:
   before touching core.
 - Tray creation failure degrades to no tray icon instead of aborting desktop
   startup (headless/CI portability).
+- `publish-npm.yml` must remain the only tag/dispatch release entry and the
+  workflow that invokes npm publish: npm Trusted Publishing is pinned to that
+  filename. Do not rename it or re-add tag triggers to `release.yml` /
+  `release-desktop.yml`.
+- The release timestamp guard (`scripts/verify-release.mjs`) must run before
+  uploading assets; it can delete/recreate a backdated release and would drop
+  attached assets.
+- CI must keep browser/Electron E2E out of `npm run verify` (the npm publish
+  job runs verify without Chromium/Xvfb) and run the E2E gate separately.
+- Node 20.17 fails web Vitest config loading; `.nvmrc` (20.19.6) and root
+  `engines.node` (`^20.19.0 || >=22.12.0`) are the supported floor (Vite 8).
+- Signing remains conditional: empty secrets must produce ad-hoc/unsigned
+  builds, and verify/E2E jobs must not require signing secrets.
+- `scripts/bundle-npm-deps.mjs` must rewrite bare `plexus-agent-config-core`
+  imports in every compiled CLI `dist/*.js` module (not just `bin.js`);
+  `release-npm.mjs` inspects all of them. `npm run release:npm:dry` must pass
+  before a real release (a bare `skills.js` import broke the tarball smoke).
 
 ---
 
@@ -1618,7 +1709,12 @@ Recently important fixes that must not regress:
 | Desktop navigation / external-link policy | `apps/desktop/src/navigation.ts` |
 | Desktop tray/app icons | `apps/desktop/assets/` |
 | Packaged app icons (icns/ico/png set) | `apps/desktop/build/` |
-| Desktop release workflow | `.github/workflows/release-desktop.yml` |
+| CI workflows (verify matrix + E2E) | `.github/workflows/ci.yml`, `_verify.yml`, `_e2e.yml` |
+| Release orchestrator (npm Trusted Publishing entry) | `.github/workflows/publish-npm.yml` |
+| Desktop release build helper | `.github/workflows/release-desktop.yml` |
+| GitHub Release + checksums helper | `.github/workflows/release.yml` |
+| Release artifact/checksum/asset guard | `scripts/release-assets.mjs` |
+| Workflow topology tests | `scripts/workflows.test.mjs` |
 | Desktop build/signing/release docs + smoke checklist | `docs/desktop-release.md` |
 | Versioned manifests + internal pins | `scripts/version-files.mjs` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |

@@ -19,7 +19,9 @@
  *   npm run dist:desktop -- --mac --dir           # unpacked app for local smoke tests
  *
  * Artifacts are written to apps/desktop/release. Nothing is published from here;
- * `.github/workflows/release-desktop.yml` attaches artifacts to GitHub Releases.
+ * the release orchestrator (`.github/workflows/publish-npm.yml`) builds the
+ * four-platform matrix through `.github/workflows/release-desktop.yml` and
+ * attaches the verified artifacts to GitHub Releases.
  */
 import { spawnSync } from "node:child_process";
 import {
