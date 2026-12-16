@@ -18,6 +18,7 @@ import {
   TRAY_ROUTES,
   type TrayRoute,
   buildTrayMenuTemplate,
+  createTraySafely,
   plexusRouteUrl,
 } from "./tray.js";
 
@@ -284,27 +285,37 @@ async function runApplication(): Promise<void> {
   }
 
   function createTray(): void {
-    const iconSpec = trayIconForPlatform(process.platform);
-    let image = nativeImage.createFromPath(path.join(assetsDir, iconSpec.file));
-    if (image.isEmpty()) {
-      logError(`tray icon is missing or unreadable: ${iconSpec.file}`);
-      image = nativeImage.createFromPath(path.join(assetsDir, "tray.png"));
-    }
-    if (image.isEmpty()) {
-      logError("no readable tray icon found; continuing without a tray icon");
-      return;
-    }
-    if (iconSpec.template) image.setTemplateImage(true);
+    tray = createTraySafely(
+      () => {
+        const iconSpec = trayIconForPlatform(process.platform);
+        let image = nativeImage.createFromPath(path.join(assetsDir, iconSpec.file));
+        if (image.isEmpty()) {
+          logError(`tray icon is missing or unreadable: ${iconSpec.file}`);
+          image = nativeImage.createFromPath(path.join(assetsDir, "tray.png"));
+        }
+        if (image.isEmpty()) {
+          logError("no readable tray icon found; continuing without a tray icon");
+          return null;
+        }
+        if (iconSpec.template) image.setTemplateImage(true);
 
-    tray = new Tray(image);
-    tray.setToolTip(APP_NAME);
-    tray.setContextMenu(
-      Menu.buildFromTemplate(
-        buildTrayMenuTemplate(TRAY_ROUTES, {
-          openRoute: (route) => openRoute(route),
-          quit: () => app.quit(),
-        }),
-      ),
+        const created = new Tray(image);
+        created.setToolTip(APP_NAME);
+        created.setContextMenu(
+          Menu.buildFromTemplate(
+            buildTrayMenuTemplate(TRAY_ROUTES, {
+              openRoute: (route) => openRoute(route),
+              quit: () => app.quit(),
+            }),
+          ),
+        );
+        return created;
+      },
+      (error) => {
+        // Headless/CI hosts may not have a tray or AppIndicator. The window and
+        // dashboard remain usable; the smoke test covers hide-to-tray + quit.
+        logError("could not create tray icon; continuing without one:", error);
+      },
     );
   }
 

@@ -21,6 +21,7 @@ const {
 } = await import("../src/market/index.js");
 const { listBackups, restoreSnapshot } = await import("../src/backup/index.js");
 const { toggleSkillAgent } = await import("../src/effective/index.js");
+const { writeConfig } = await import("../src/store/config.js");
 const { readMCP } = await import("../src/store/mcp.js");
 const {
   computeSkillBundleFingerprint,
@@ -252,6 +253,61 @@ function skillDir(): string {
 
 function nativeSkillDir(agent: "claude-code" | "codex"): string {
   return path.join(AGENT_PATHS[agent].skillsDir, SKILL_ID);
+}
+
+/** Snapshot directories only (excludes `_collisions` and `_legacy-residue`). */
+async function snapshotDirs(): Promise<string[]> {
+  return (await listBackups())
+    .map((backup) => backup.dir)
+    .filter((dir) => /^\d{4}-\d{2}-\d{2}T/.test(path.basename(dir)))
+    .sort();
+}
+
+async function snapshotReason(dir: string): Promise<string> {
+  return fs.readFile(path.join(dir, "_reason.txt"), "utf8");
+}
+
+async function addedSnapshotDirs(before: readonly string[]): Promise<string[]> {
+  const known = new Set(before);
+  return (await snapshotDirs()).filter((dir) => !known.has(dir));
+}
+
+async function stubTarball(commit: string, tarball: Buffer): Promise<void> {
+  state.commit = commit;
+  state.tarballs.set(commit, tarball);
+  state.defaultTarball = tarball;
+}
+
+/** Seed a personal skill with recorded source metadata and a matching fingerprint. */
+async function writeTrackedSkill(
+  id: string,
+  source: {
+    repo: string;
+    ref?: string;
+    commit?: string;
+    path?: string;
+    enabledAgents?: (typeof ALL_AGENTS)[number][];
+  },
+): Promise<void> {
+  await writeSkill({
+    id,
+    name: id,
+    description: `${id} tracked skill`,
+    body: `# ${id}\n\nOriginal instructions.\n`,
+    layer: "personal",
+    enabledAgents: source.enabledAgents ?? ["claude-code"],
+  });
+  const dir = path.join(PLEXUS_PATHS.personal, "skills", id);
+  const fingerprint = await computeSkillBundleFingerprint(dir);
+  await writeSkillSourceMetadata("personal", id, {
+    provider: "github",
+    repo: source.repo,
+    ...(source.ref ? { ref: source.ref } : {}),
+    ...(source.commit ? { commit: source.commit } : {}),
+    ...(source.path ? { path: source.path } : {}),
+    installedAt: "2026-01-01T00:00:00.000Z",
+    fingerprint,
+  });
 }
 
 beforeAll(async () => {
@@ -569,6 +625,9 @@ describe("applying a skill update", () => {
       "---\nname: Native Only\ndescription: Native skill\n---\n# Native\n",
       "utf8",
     );
+    const claudeInstructionFile = path.join(sandbox.home, ".claude", "CLAUDE.md");
+    const instructionBytes = "# My Claude rules\n\nDo not touch me during a skill update.\n";
+    await fs.writeFile(claudeInstructionFile, instructionBytes, "utf8");
     const claudeConfig = JSON.parse(
       await fs.readFile(AGENT_PATHS["claude-code"].mcpPath, "utf8"),
     ) as Record<string, unknown>;
@@ -591,6 +650,9 @@ describe("applying a skill update", () => {
     const result = await applySkillUpdate({ id: SKILL_ID });
 
     expect(result.ok).toBe(true);
+    // Only installed and enabled agents are fanned out to.
+    expect(result.results?.map((entry) => entry.agent).sort()).toEqual(["claude-code", "codex"]);
+    expect(result.results?.every((entry) => entry.errors.length === 0)).toBe(true);
     // Native-only items were not imported into the canonical store.
     expect((await readSkills("personal")).map((skill) => skill.id)).toEqual([SKILL_ID]);
     expect(await readMCP("personal")).toEqual([]);
@@ -602,6 +664,89 @@ describe("applying a skill update", () => {
     expect(afterConfig.mcpServers?.native).toMatchObject({ command: "node", args: ["native"] });
     // The native-only skill stays an agent-local folder (not promoted).
     await fs.access(path.join(nativeOnlyDir, "SKILL.md"));
+    expect((await readSkills("personal")).map((skill) => skill.id)).not.toContain("native-only");
+    // Rules and instruction files are outside the skill-update path: the
+    // native instruction file is byte-identical and no rules baseline is
+    // created or projected (that is runShareAll's job, not runSync's).
+    await expect(fs.readFile(claudeInstructionFile, "utf8")).resolves.toBe(instructionBytes);
+    await expect(
+      fs.access(path.join(PLEXUS_PATHS.personal, "rules", "global.md")),
+    ).rejects.toThrow();
+  });
+
+  it("records both the pre-update snapshot and the sync snapshot, with the pre-update state restorable", async () => {
+    await installDemoSkill();
+    const before = await snapshotDirs();
+    publishV2();
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+    expect(result.ok).toBe(true);
+
+    // Documented behavior: a successful update takes two snapshots — the
+    // explicit pre-update snapshot returned as `result.backup`, then the
+    // regular runSync() snapshot. Assert the relevant snapshots/contents
+    // rather than an exact global count.
+    const added = await addedSnapshotDirs(before);
+    expect(added).toContain(result.backup!);
+    expect(added.length).toBeGreaterThanOrEqual(2);
+
+    const preUpdate = (await listBackups()).find((backup) => backup.dir === result.backup);
+    expect(preUpdate).toBeTruthy();
+    expect(await snapshotReason(result.backup!)).toContain(`update skill ${SKILL_ID}`);
+    const canonicalEntry = preUpdate?.entries.find((entry) => entry.originalPath === skillDir());
+    expect(canonicalEntry?.agent).toBeNull();
+    expect(canonicalEntry?.kind).toBe("directory");
+    await expect(
+      fs.readFile(path.join(canonicalEntry!.backupPath, "SKILL.md"), "utf8"),
+    ).resolves.toContain("Version one instructions.");
+    for (const agent of ["claude-code", "codex"] as const) {
+      const nativeEntry = preUpdate?.entries.find(
+        (entry) => entry.originalPath === nativeSkillDir(agent),
+      );
+      expect(nativeEntry?.kind).toBe("directory");
+      await expect(
+        fs.readFile(path.join(nativeEntry!.backupPath, "SKILL.md"), "utf8"),
+      ).resolves.toContain("Version one instructions.");
+    }
+
+    // The second snapshot is the regular sync snapshot; it has no canonical
+    // entry because it belongs to runSync's native-config backup path.
+    const syncSnapshotDirs: string[] = [];
+    for (const dir of added) {
+      if (dir === result.backup) continue;
+      if ((await snapshotReason(dir)).trim() === "full sync") syncSnapshotDirs.push(dir);
+    }
+    expect(syncSnapshotDirs).toHaveLength(1);
+    const syncSnapshot = (await listBackups()).find((backup) => backup.dir === syncSnapshotDirs[0]);
+    expect(syncSnapshot?.entries.some((entry) => entry.agent === null)).toBe(false);
+    expect(
+      syncSnapshot?.entries.some((entry) => entry.originalPath === nativeSkillDir("claude-code")),
+    ).toBe(true);
+  });
+
+  it("syncs only installed and enabled agents during an update", async () => {
+    await installDemoSkill();
+    await writeConfig({
+      agents: {
+        ...Object.fromEntries(ALL_AGENTS.map((agent) => [agent, true])),
+        codex: false,
+      },
+      syncStrategy: "symlink",
+    });
+    publishV2();
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result.ok).toBe(true);
+    expect(result.results?.map((entry) => entry.agent)).toEqual(["claude-code"]);
+    // The canonical store still reflects the new revision.
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version two instructions.",
+    );
+    // Codex was disabled in config.yaml: it was never synced by this update.
+    // (Its pre-existing link still resolves to the swapped canonical copy, so
+    // the fan-out result list is the observable proof that it was skipped.)
+    expect(result.results?.some((entry) => entry.agent === "codex")).toBe(false);
   });
 
   it("leaves a clean, up-to-date skill untouched when apply is called", async () => {
@@ -807,6 +952,313 @@ describe("skill update errors are non-destructive", () => {
   });
 });
 
+describe("skill update failure paths", () => {
+  async function expectCanonicalAndAgentsAtV1(): Promise<void> {
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version one instructions.",
+    );
+    for (const agent of ["claude-code", "codex"] as const) {
+      await expect(
+        fs.readFile(path.join(nativeSkillDir(agent), "SKILL.md"), "utf8"),
+      ).resolves.toContain("Version one instructions.");
+    }
+  }
+
+  it("fails without writes when the tarball download is rejected", async () => {
+    await installDemoSkill();
+    state.commit = C2;
+    state.tarballStatus = 500;
+    const before = await snapshotDirs();
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({ ok: false, updated: false, code: "upstream-error" });
+    expect(result.error).toMatch(/Could not download/);
+    expect(result.error).toMatch(/500/);
+    expect(result.backup).toBeUndefined();
+    expect(await addedSnapshotDirs(before)).toEqual([]);
+    await expectCanonicalAndAgentsAtV1();
+  });
+
+  it("fails without writes when codeload rate-limits the download", async () => {
+    await installDemoSkill();
+    state.commit = C2;
+    state.tarballStatus = 403;
+    const before = await snapshotDirs();
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({ ok: false, updated: false, code: "upstream-error" });
+    expect(result.error).toMatch(/Failed to download/);
+    expect(result.error).toMatch(/403/);
+    expect(await addedSnapshotDirs(before)).toEqual([]);
+    await expectCanonicalAndAgentsAtV1();
+  });
+
+  it("fails without writes when the downloaded archive is corrupt", async () => {
+    await installDemoSkill();
+    await stubTarball(C2, Buffer.from("this is definitely not a gzip tarball"));
+    const before = await snapshotDirs();
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({ ok: false, updated: false, code: "upstream-error" });
+    expect(result.error).toMatch(/Could not download/);
+    expect(result.backup).toBeUndefined();
+    expect(await addedSnapshotDirs(before)).toEqual([]);
+    await expectCanonicalAndAgentsAtV1();
+  });
+
+  it("aborts before writing when the pre-update backup cannot be created", async () => {
+    await installDemoSkill();
+    publishV2();
+    const stagingRoot = path.join(PLEXUS_PATHS.root, ".cache", "skill-staging");
+    await fs.rm(PLEXUS_PATHS.backups, { recursive: true, force: true });
+    await fs.writeFile(PLEXUS_PATHS.backups, "not a directory", "utf8");
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({ ok: false, updated: false, code: "store-error" });
+    expect(result.error).toMatch(/Could not back up/);
+    expect(result.backup).toBeUndefined();
+    // No partial snapshot was left behind: the backups path is still our file.
+    expect((await fs.lstat(PLEXUS_PATHS.backups)).isFile()).toBe(true);
+    // The staged replacement bundle was cleaned up on the failed backup.
+    await expect(fs.readdir(stagingRoot)).resolves.toEqual([]);
+    // Canonical store and native agent bundles are untouched.
+    await expectCanonicalAndAgentsAtV1();
+    await expect(fs.access(path.join(skillDir(), "references", "old.md"))).resolves.toBeUndefined();
+  });
+
+  it("reports sync-failed with the store updated and the backup when an agent sync fails", async () => {
+    await installDemoSkill();
+    publishV2();
+    const before = await snapshotDirs();
+    // Break only the Claude Code skills target so its adapter records an error
+    // after the canonical bundle has already been swapped.
+    const claudeSkillsRoot = AGENT_PATHS["claude-code"].skillsDir;
+    await fs.rm(claudeSkillsRoot, { recursive: true, force: true });
+    await fs.writeFile(claudeSkillsRoot, "not a directory", "utf8");
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({
+      ok: false,
+      id: SKILL_ID,
+      updated: true,
+      commit: C2,
+      code: "sync-failed",
+    });
+    expect(result.error).toMatch(/syncing some agents failed/i);
+    expect(result.error).toMatch(/claude-code/);
+    expect(result.backup).toBeTruthy();
+    const claudeResult = result.results?.find((entry) => entry.agent === "claude-code");
+    expect(claudeResult?.errors.join("\n")).toMatch(/Skills sync failed/);
+    const codexResult = result.results?.find((entry) => entry.agent === "codex");
+    expect(codexResult?.errors).toEqual([]);
+    expect(codexResult?.applied.skills).toBe(1);
+
+    // Canonical store holds the new bundle; the codex link resolves to it.
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version two instructions.",
+    );
+    await expect(fs.access(path.join(skillDir(), "references", "old.md"))).rejects.toThrow();
+    await expect(
+      fs.readFile(path.join(nativeSkillDir("codex"), "SKILL.md"), "utf8"),
+    ).resolves.toContain("Version two instructions.");
+
+    // The returned backup still restores the pre-update canonical state.
+    const preUpdate = (await listBackups()).find((backup) => backup.dir === result.backup);
+    const canonicalEntry = preUpdate?.entries.find((entry) => entry.originalPath === skillDir());
+    expect(canonicalEntry?.agent).toBeNull();
+    await expect(
+      fs.readFile(path.join(canonicalEntry!.backupPath, "SKILL.md"), "utf8"),
+    ).resolves.toContain("Version one instructions.");
+    // The post-write sync still ran (and snapshotted): more than one snapshot.
+    expect((await addedSnapshotDirs(before)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reports sync-failed with the store updated when runSync throws", async () => {
+    // Use copy mode so the pre-update native agent bundles are real copies and
+    // we can prove a thrown runSync leaves them untouched.
+    await writeConfig({
+      agents: Object.fromEntries(ALL_AGENTS.map((agent) => [agent, true])),
+      syncStrategy: "copy",
+    });
+    await installDemoSkill();
+    expect((await fs.lstat(nativeSkillDir("claude-code"))).isSymbolicLink()).toBe(false);
+    publishV2();
+    const before = await snapshotDirs();
+    // A directory at config.yaml makes runSync's readConfig() throw after the
+    // canonical swap, without touching the store layout.
+    await fs.rm(PLEXUS_PATHS.config, { force: true });
+    await fs.mkdir(PLEXUS_PATHS.config, { recursive: true });
+
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({
+      ok: false,
+      id: SKILL_ID,
+      updated: true,
+      commit: C2,
+      code: "sync-failed",
+    });
+    expect(result.error).toMatch(/syncing agents failed/i);
+    expect(result.results).toBeUndefined();
+    expect(result.backup).toBeTruthy();
+    // Canonical store holds the new bundle...
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version two instructions.",
+    );
+    await expect(fs.access(path.join(skillDir(), "references", "old.md"))).rejects.toThrow();
+    // ...while the copied native bundles are still on the previous revision.
+    for (const agent of ["claude-code", "codex"] as const) {
+      await expect(
+        fs.readFile(path.join(nativeSkillDir(agent), "SKILL.md"), "utf8"),
+      ).resolves.toContain("Version one instructions.");
+    }
+    const added = await addedSnapshotDirs(before);
+    expect(added).toContain(result.backup!);
+    // runSync threw before its own snapshot; only the pre-update snapshot exists.
+    for (const dir of added) {
+      if (dir === result.backup) continue;
+      expect((await snapshotReason(dir)).trim()).not.toBe("full sync");
+    }
+  });
+});
+
+describe("recorded source resolution", () => {
+  it("resolves the repository default branch when the recorded source has no ref", async () => {
+    await stubTarball(C2, tarballV2);
+    await writeTrackedSkill("ref-less-skill", {
+      repo: REPO,
+      path: "skills/demo/SKILL.md",
+    });
+
+    const check = await checkSkillUpdate("ref-less-skill");
+
+    expect(check).toMatchObject({
+      id: "ref-less-skill",
+      status: "update-available",
+      tracked: true,
+      updateAvailable: true,
+      upstreamRef: "main",
+      upstreamCommit: C2,
+    });
+    expect(fetchCalls).toContain(`https://api.github.com/repos/${REPO}`);
+
+    const result = await applySkillUpdate({ id: "ref-less-skill" });
+
+    expect(result).toMatchObject({ ok: true, updated: true, commit: C2 });
+    const sidecar = await readSkillSidecar("personal", "ref-less-skill");
+    expect(sidecar?.source).toMatchObject({
+      provider: "github",
+      repo: REPO,
+      ref: "main",
+      commit: C2,
+      path: "skills/demo/SKILL.md",
+    });
+    const dir = path.join(PLEXUS_PATHS.personal, "skills", "ref-less-skill");
+    await expect(fs.readFile(path.join(dir, "SKILL.md"), "utf8")).resolves.toContain(
+      "Version two instructions.",
+    );
+  });
+
+  it("reports a deleted recorded ref as source-not-found without writes", async () => {
+    await writeTrackedSkill("gone-branch-skill", {
+      repo: REPO,
+      ref: "gone-branch",
+      commit: C1,
+      path: "skills/demo/SKILL.md",
+    });
+    // Commit lookup 404s but the repository still exists.
+    state.commitStatus = 404;
+    state.repoStatus = 200;
+    const before = await snapshotDirs();
+
+    const check = await checkSkillUpdate("gone-branch-skill");
+    expect(check).toMatchObject({ status: "error", code: "source-not-found" });
+    expect(check.error).toMatch(/Could not resolve ref "gone-branch"/);
+    expect(check.error).toMatch(/deleted/i);
+
+    const result = await applySkillUpdate({ id: "gone-branch-skill" });
+
+    expect(result).toMatchObject({ ok: false, updated: false, code: "source-not-found" });
+    expect(result.error).toMatch(/gone-branch/);
+    expect(await addedSnapshotDirs(before)).toEqual([]);
+    await expect(
+      fs.readFile(
+        path.join(PLEXUS_PATHS.personal, "skills", "gone-branch-skill", "SKILL.md"),
+        "utf8",
+      ),
+    ).resolves.toContain("Original instructions.");
+  });
+
+  it("reports a deleted repository as source-not-found when the recorded source has no ref", async () => {
+    await writeTrackedSkill("orphan-skill", { repo: REPO, path: "skills/demo/SKILL.md" });
+    state.repoStatus = 404;
+    state.commitStatus = 404;
+
+    const check = await checkSkillUpdate("orphan-skill");
+    expect(check).toMatchObject({ status: "error", code: "source-not-found" });
+    expect(check.error).toMatch(/was not found on GitHub/);
+
+    const result = await applySkillUpdate({ id: "orphan-skill" });
+    expect(result).toMatchObject({ ok: false, updated: false, code: "source-not-found" });
+    expect(result.error).toMatch(/was not found on GitHub/);
+  });
+
+  it("rejects malformed recorded sources as invalid-source without network or writes", async () => {
+    const cases = [
+      {
+        id: "bad-repo-skill",
+        repo: "not-a-repo",
+        path: "skills/demo/SKILL.md",
+        error: /not a valid "owner\/repo"/,
+      },
+      {
+        id: "absolute-path-skill",
+        repo: REPO,
+        path: "/etc/SKILL.md",
+        error: /must be relative/,
+      },
+      {
+        id: "escape-path-skill",
+        repo: REPO,
+        path: "../escape/SKILL.md",
+        error: /escapes the repository root/,
+      },
+      {
+        id: "not-skill-file-skill",
+        repo: REPO,
+        path: "skills/demo/README.md",
+        error: /does not point to a SKILL\.md/,
+      },
+    ];
+    for (const entry of cases) {
+      await writeTrackedSkill(entry.id, { repo: entry.repo, path: entry.path });
+    }
+    const before = await snapshotDirs();
+
+    for (const entry of cases) {
+      const check = await checkSkillUpdate(entry.id);
+      expect(check).toMatchObject({ id: entry.id, status: "error", code: "invalid-source" });
+      expect(check.error).toMatch(entry.error);
+
+      const result = await applySkillUpdate({ id: entry.id });
+      expect(result).toMatchObject({ ok: false, updated: false, code: "invalid-source" });
+      expect(result.error).toMatch(entry.error);
+
+      await expect(
+        fs.readFile(path.join(PLEXUS_PATHS.personal, "skills", entry.id, "SKILL.md"), "utf8"),
+      ).resolves.toContain("Original instructions.");
+    }
+
+    expect(fetchCalls).toEqual([]);
+    expect(await addedSnapshotDirs(before)).toEqual([]);
+  });
+});
+
 describe("updating all skills", () => {
   it("updates eligible skills, reports unchanged/untracked, and protects locally edited skills", async () => {
     const otherV1 = await makeRootSkillTarball("Other Skill", "v1", "other-skill-main");
@@ -907,5 +1359,100 @@ describe("updating all skills", () => {
       ["demo-skill", true, undefined],
       ["other-skill", false, "source-not-found"],
     ]);
+  });
+
+  it("returns an empty report and batch result for an empty store", async () => {
+    const report = await checkSkillUpdates();
+    expect(report).toEqual({ checkedAt: expect.any(String), skills: [] });
+
+    const batch = await applySkillUpdates();
+    expect(batch).toEqual({
+      ok: true,
+      updated: 0,
+      unchanged: 0,
+      failed: 0,
+      results: [],
+      skipped: [],
+    });
+  });
+
+  it("skips locally modified skills without force, then reports upstream failures when forced", async () => {
+    await installDemoSkill();
+    const localEdit = "#!/bin/sh\necho local-edit\n";
+    await fs.writeFile(path.join(skillDir(), "scripts", "run.sh"), localEdit, "utf8");
+    // The upstream check will fail (rate limit) for the forced retry.
+    state.commitStatus = 403;
+
+    const first = await applySkillUpdates();
+
+    expect(first).toMatchObject({ ok: true, updated: 0, unchanged: 0, failed: 0 });
+    expect(first.results).toEqual([]);
+    expect(first.skipped.map((skip) => ({ id: skip.id, reason: skip.reason }))).toEqual([
+      { id: SKILL_ID, reason: "local-modified" },
+    ]);
+    // The protected skill was never touched.
+    await expect(fs.readFile(path.join(skillDir(), "scripts", "run.sh"), "utf8")).resolves.toBe(
+      localEdit,
+    );
+
+    const forced = await applySkillUpdates({ force: true });
+
+    expect(forced).toMatchObject({ ok: false, updated: 0, unchanged: 0, failed: 1 });
+    expect(forced.results).toHaveLength(1);
+    expect(forced.results[0]).toMatchObject({
+      id: SKILL_ID,
+      ok: false,
+      updated: false,
+      code: "upstream-error",
+    });
+    expect(forced.results[0].error).toMatch(/rate limit/i);
+    // Force retried the check but never overwrote the local edit on failure.
+    await expect(fs.readFile(path.join(skillDir(), "scripts", "run.sh"), "utf8")).resolves.toBe(
+      localEdit,
+    );
+    await expect(
+      fs.readFile(path.join(nativeSkillDir("claude-code"), "scripts", "run.sh"), "utf8"),
+    ).resolves.toBe(localEdit);
+  });
+
+  it("counts post-write sync failures as failed batch entries", async () => {
+    await installDemoSkill();
+    publishV2();
+    const claudeSkillsRoot = AGENT_PATHS["claude-code"].skillsDir;
+    await fs.rm(claudeSkillsRoot, { recursive: true, force: true });
+    await fs.writeFile(claudeSkillsRoot, "not a directory", "utf8");
+
+    const result = await applySkillUpdates();
+
+    expect(result).toMatchObject({ ok: false, updated: 0, unchanged: 0, failed: 1 });
+    const entry = result.results[0];
+    expect(entry).toMatchObject({
+      id: SKILL_ID,
+      ok: false,
+      updated: true,
+      code: "sync-failed",
+    });
+    expect(entry.backup).toBeTruthy();
+    expect(entry.results?.some((agentResult) => agentResult.agent === "claude-code")).toBe(true);
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version two instructions.",
+    );
+  });
+
+  it("keeps reporting local modifications when the upstream check fails", async () => {
+    await installDemoSkill();
+    await fs.appendFile(path.join(skillDir(), "SKILL.md"), "\nLocal note.\n", "utf8");
+    state.commitStatus = 403;
+
+    const check = await checkSkillUpdate(SKILL_ID);
+
+    expect(check).toMatchObject({
+      status: "error",
+      code: "upstream-error",
+      localModified: true,
+      updateAvailable: false,
+    });
+    expect(check.currentFingerprint).not.toBe(check.installedFingerprint);
+    expect(check.error).toMatch(/rate limit/i);
   });
 });

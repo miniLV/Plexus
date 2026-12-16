@@ -21,7 +21,10 @@ lib-cov
 # Coverage directory used by tools like istanbul
 coverage
 *.lcov
+# Playwright (browser + Electron E2E) output
 test-results/
+playwright-report/
+blob-report/
 
 # nyc test coverage
 .nyc_output

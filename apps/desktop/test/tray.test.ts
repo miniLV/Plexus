@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { TRAY_ROUTES, type TrayRoute, buildTrayMenuTemplate, plexusRouteUrl } from "../src/tray.js";
+import {
+  TRAY_ROUTES,
+  type TrayRoute,
+  buildTrayMenuTemplate,
+  createTraySafely,
+  plexusRouteUrl,
+} from "../src/tray.js";
 
 function menuLabels(template: ReturnType<typeof buildTrayMenuTemplate>): string[] {
   return template.flatMap((item) => (item.label ? [item.label] : []));
@@ -91,5 +97,28 @@ describe("buildTrayMenuTemplate", () => {
     });
     findItem(template, "Rules").click?.({} as never, undefined, {} as never);
     expect(openRoute).toHaveBeenCalledWith({ id: "rules", label: "Rules", path: "/rules" });
+  });
+});
+
+describe("createTraySafely", () => {
+  it("returns the created tray when the host supports it", () => {
+    const onError = vi.fn();
+    const tray = { id: "tray" };
+
+    expect(createTraySafely(() => tray, onError)).toBe(tray);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("degrades to no tray when tray creation throws on a headless/unsupported host", () => {
+    const onError = vi.fn();
+    const failure = new Error("tray host unavailable");
+
+    const result = createTraySafely<{ id: string }>(() => {
+      throw failure;
+    }, onError);
+
+    // The window/dashboard must still start when the native tray cannot.
+    expect(result).toBeNull();
+    expect(onError).toHaveBeenCalledWith(failure);
   });
 });
