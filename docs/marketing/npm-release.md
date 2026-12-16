@@ -128,5 +128,7 @@ The release script verifies:
 - `plexus start -p <port>` starts the packaged web dashboard.
 - `curl http://localhost:<port>/` returns `200`.
 - the tarball contains vendored `core` and `web` packages.
+- every published CLI `dist/*.js` module imports the vendored core instead of a
+  bare `plexus-agent-config-core` specifier.
 - the published manifest does not depend on unpublished internal packages.
 - `prepack`/`postpack` temporary files are cleaned before the script exits.

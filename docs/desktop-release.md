@@ -479,12 +479,19 @@ arm64, Node 22.23.2 unless noted; no signing secrets, no tag/release/publish):
   (`engines.node`, `yaml` test dependency).
 - `npm run verify` passes on Node 22.23.2 and on Node 24.18.0 (the npm publish
   job uses Node 24); all suites pass (core 127, CLI 46, web 57, desktop 127,
-  scripts 71) and all builds succeed.
+  scripts 76) and all builds succeed.
 - `npm run typecheck` passes; `npm run test:e2e` passes (10 Playwright web tests
   + 1 Electron smoke test).
+- `npm run release:npm:dry` passes end to end without publishing: verify, pack,
+  tarball inspection, local install, `plexus help`/`detect`, and packaged
+  dashboard HTTP 200. This caught and verified the fix for a pre-existing
+  packaging bug where `scripts/bundle-npm-deps.mjs` rewrote bare core imports
+  only in `dist/bin.js`, leaving `dist/skills.js` unimportable after install.
 - `scripts/release-assets.test.mjs` (28 tests) covers the 7-artifact set,
   per-platform checks, `SHA256SUMS.txt` generation/verification/tamper
   detection, release asset-name assertions, and CLI exit codes.
+- `scripts/bundle-npm-deps.test.mjs` (5 tests) covers rewriting and detecting
+  bare core specifiers in all compiled CLI modules.
 - `scripts/workflows.test.mjs` (17 tests) parses all workflow YAML and asserts
   the single release entry (`publish-npm.yml`), Trusted Publishing job
   placement, verify/E2E/desktop/npm/release gating, caches, Linux-only

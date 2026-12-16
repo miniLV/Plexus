@@ -1659,6 +1659,10 @@ Recently important fixes that must not regress:
   `engines.node` (`^20.19.0 || >=22.12.0`) are the supported floor (Vite 8).
 - Signing remains conditional: empty secrets must produce ad-hoc/unsigned
   builds, and verify/E2E jobs must not require signing secrets.
+- `scripts/bundle-npm-deps.mjs` must rewrite bare `plexus-agent-config-core`
+  imports in every compiled CLI `dist/*.js` module (not just `bin.js`);
+  `release-npm.mjs` inspects all of them. `npm run release:npm:dry` must pass
+  before a real release (a bare `skills.js` import broke the tarball smoke).
 
 ---
 
