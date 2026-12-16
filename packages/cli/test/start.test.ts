@@ -5,6 +5,7 @@
  * an npm.cmd shim. The dashboard must always be started via the current Node
  * binary running the Next.js CLI entry directly, never via npm.
  */
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,9 +14,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 
-const { findWebDir, parsePortArg, resolveDashboardCommand, startDashboard } = await import(
-  "../src/start.js"
-);
+const { findWebDir, parsePortArg, parseStartOptions, resolveDashboardCommand, startDashboard } =
+  await import("../src/start.js");
 
 let tmpRoot: string;
 
@@ -65,6 +65,36 @@ describe("parsePortArg", () => {
   });
 });
 
+describe("parseStartOptions", () => {
+  it("defaults to auto mode, no host, and the default port", () => {
+    expect(parseStartOptions([])).toEqual({ port: 7777, mode: "auto", host: undefined });
+  });
+
+  it("parses --dev, --host, and -p together", () => {
+    expect(parseStartOptions(["--dev", "--host", "127.0.0.1", "-p", "7780"])).toEqual({
+      port: 7780,
+      mode: "dev",
+      host: "127.0.0.1",
+    });
+  });
+
+  it("parses --prod and -H", () => {
+    expect(parseStartOptions(["--prod", "-H", "127.0.0.1", "7781"])).toEqual({
+      port: 7781,
+      mode: "prod",
+      host: "127.0.0.1",
+    });
+  });
+
+  it("ignores unknown flags and missing host values", () => {
+    expect(parseStartOptions(["--host", "--dev", "7790"])).toEqual({
+      port: 7790,
+      mode: "dev",
+      host: undefined,
+    });
+  });
+});
+
 describe("resolveDashboardCommand", () => {
   it("never spawns npm; always the current Node binary (issue #9)", async () => {
     const webDir = await makeWebDir(true);
@@ -90,6 +120,26 @@ describe("resolveDashboardCommand", () => {
   it("returns null when the Next.js CLI cannot be resolved", async () => {
     const webDir = await makeWebDir(true);
     expect(resolveDashboardCommand(webDir, 7777, () => null)).toBeNull();
+  });
+
+  it("forces next dev when mode is dev, even if a production build exists", async () => {
+    const webDir = await makeWebDir(true);
+    const spec = resolveDashboardCommand(webDir, 7777, () => "/fake/next", { mode: "dev" });
+    expect(spec?.args).toEqual(["/fake/next", "dev", "-p", "7777"]);
+  });
+
+  it("forces next start when mode is prod, even without a production build", async () => {
+    const webDir = await makeWebDir(false);
+    const spec = resolveDashboardCommand(webDir, 7777, () => "/fake/next", { mode: "prod" });
+    expect(spec?.args).toEqual(["/fake/next", "start", "-p", "7777"]);
+  });
+
+  it("passes -H to Next when a bind host is provided (desktop loopback)", async () => {
+    const webDir = await makeWebDir(true);
+    const spec = resolveDashboardCommand(webDir, 7777, () => "/fake/next", {
+      host: "127.0.0.1",
+    });
+    expect(spec?.args).toEqual(["/fake/next", "start", "-p", "7777", "-H", "127.0.0.1"]);
   });
 
   it("resolves the real Next.js CLI from the monorepo web dir", () => {
@@ -132,12 +182,79 @@ describe("startDashboard", () => {
     expect(registered).toContain("error");
     expect(registered).toContain("exit");
   });
+
+  it("forwards parent signals to the Next child and cleans up its handlers on exit", () => {
+    const child = new EventEmitter() as EventEmitter & {
+      kill: ReturnType<typeof vi.fn>;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+    };
+    child.exitCode = null;
+    child.signalCode = null;
+    child.kill = vi.fn();
+    spawnMock.mockReturnValue(child);
+
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const beforeSigint = new Set(process.listeners("SIGINT"));
+    const beforeSigterm = new Set(process.listeners("SIGTERM"));
+    let addedSigint: NodeJS.SignalsListener[] = [];
+    let addedSigterm: NodeJS.SignalsListener[] = [];
+    try {
+      startDashboard({
+        command: process.execPath,
+        args: ["next", "start"],
+        cwd: "/fake/web",
+        env: {},
+      });
+
+      addedSigint = process.listeners("SIGINT").filter((h) => !beforeSigint.has(h));
+      addedSigterm = process.listeners("SIGTERM").filter((h) => !beforeSigterm.has(h));
+      expect(addedSigint).toHaveLength(1);
+      expect(addedSigterm).toHaveLength(1);
+
+      (addedSigterm[0] as () => void)();
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      (addedSigint[0] as () => void)();
+      expect(child.kill).toHaveBeenCalledWith("SIGINT");
+
+      child.emit("exit", 143, null);
+      expect(exitSpy).toHaveBeenCalledWith(143);
+      expect(process.listeners("SIGTERM").filter((h) => !beforeSigterm.has(h))).toHaveLength(0);
+      expect(process.listeners("SIGINT").filter((h) => !beforeSigint.has(h))).toHaveLength(0);
+    } finally {
+      for (const handler of addedSigint) process.removeListener("SIGINT", handler);
+      for (const handler of addedSigterm) process.removeListener("SIGTERM", handler);
+      exitSpy.mockRestore();
+    }
+  });
 });
 
 describe("findWebDir", () => {
   it("finds a directory that has a package.json", () => {
     const repoRoot = path.resolve(import.meta.dirname, "../../..");
     const webDir = findWebDir({ dirname: path.join(repoRoot, "nowhere"), cwd: repoRoot });
+    expect(webDir).not.toBeNull();
+    expect(webDir).toContain("apps");
+  });
+
+  it("honors PLEXUS_WEB_DIR ahead of cwd and repo-relative candidates", async () => {
+    const explicitWebDir = await makeWebDir(true);
+    const repoRoot = path.resolve(import.meta.dirname, "../../..");
+    const webDir = findWebDir({
+      dirname: path.join(repoRoot, "nowhere"),
+      cwd: repoRoot,
+      env: { PLEXUS_WEB_DIR: explicitWebDir },
+    });
+    expect(webDir).toBe(explicitWebDir);
+  });
+
+  it("skips an invalid PLEXUS_WEB_DIR and falls back to normal discovery", async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../../..");
+    const webDir = findWebDir({
+      dirname: path.join(repoRoot, "nowhere"),
+      cwd: repoRoot,
+      env: { PLEXUS_WEB_DIR: path.join(tmpRoot, "does-not-exist") },
+    });
     expect(webDir).not.toBeNull();
     expect(webDir).toContain("apps");
   });
