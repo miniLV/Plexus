@@ -1,17 +1,27 @@
-import { execFile } from "node:child_process";
 import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { ensureDir } from "../store/fs-utils.js";
 import { ALL_AGENTS } from "../store/paths.js";
-import { parseSkillMarkdown, writeSkillBundle } from "../store/skills.js";
+import {
+  computeSkillBundleFingerprint,
+  parseSkillMarkdown,
+  resolveSkillSourceDir,
+  writeSkillBundle,
+  writeSkillSourceMetadata,
+} from "../store/skills.js";
 import { runSync } from "../sync/index.js";
-import type { SkillDef } from "../types.js";
-import { githubGet, githubToken } from "./github.js";
-
-const exec = promisify(execFile);
+import type { SkillDef, SkillSourceMetadata } from "../types.js";
+import {
+  type RepoMeta,
+  downloadRepoTarball,
+  extractRepoArchive,
+  fetchRepoMeta,
+  firstLine,
+  parseRepoRef,
+  resolveCommitSha,
+} from "./source.js";
 
 export interface InstallMarketResult {
   ok: boolean;
@@ -29,16 +39,6 @@ export interface InstallMarketResult {
   backup?: string;
 }
 
-/** A repo reference must be "owner/repo" (one or two segments). */
-function parseRepo(ref: string): { owner: string; repo: string } | null {
-  const cleaned = ref.trim().replace(/^https?:\/\/github\.com\//, "");
-  const segments = cleaned.split("/").filter(Boolean);
-  if (segments.length !== 2) return null;
-  const [owner, repo] = segments;
-  if (!owner || !repo) return null;
-  return { owner, repo };
-}
-
 /** Turn a GitHub repo name into a folder-safe skill id. */
 export function repoToSkillId(repo: string): string {
   return (
@@ -47,31 +47,6 @@ export function repoToSkillId(repo: string): string {
       .replace(/[^a-z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "") || repo.toLowerCase()
   );
-}
-
-interface RepoMeta {
-  full_name: string;
-  name: string;
-  description: string | null;
-  default_branch: string;
-}
-
-async function fetchRepoMeta(owner: string, repo: string): Promise<RepoMeta> {
-  return githubGet<RepoMeta>(`/repos/${owner}/${repo}`);
-}
-
-async function downloadTarball(owner: string, repo: string, branch: string, dest: string) {
-  const url = `https://codeload.github.com/${owner}/${repo}/tar.gz/${encodeURIComponent(branch)}`;
-  const token = await githubToken();
-  const headers: Record<string, string> = { "user-agent": "plexus-agent-config" };
-  if (token) headers.authorization = `Bearer ${token}`;
-
-  const res = await fetch(url, { headers, redirect: "follow" });
-  if (!res.ok) {
-    throw new Error(`Failed to download ${owner}/${repo} tarball (${res.status})`);
-  }
-  const buf = Buffer.from(await res.arrayBuffer());
-  await fs.writeFile(dest, buf);
 }
 
 /** Recursively locate SKILL.md files under `dir` (shallowest first). */
@@ -99,10 +74,6 @@ async function findSkillFiles(dir: string): Promise<string[]> {
   return found;
 }
 
-function firstLine(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
 /**
  * Download a skill repo from GitHub and install it into the Plexus personal
  * store as a single skill, then sync it to enabled agents.
@@ -112,7 +83,7 @@ function firstLine(value: unknown): string | undefined {
  * references/, assets/, …) sitting next to that `SKILL.md` are copied along.
  */
 export async function installMarketSkill(ref: string): Promise<InstallMarketResult> {
-  const parsed = parseRepo(ref);
+  const parsed = parseRepoRef(ref);
   if (!parsed) {
     return { ok: false, error: `Invalid repo reference "${ref}". Use "owner/repo".` };
   }
@@ -131,8 +102,12 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
 
   try {
     await ensureDir(extractDir);
-    await downloadTarball(owner, repo, meta.default_branch, tarball);
-    await exec("tar", ["-xzf", tarball, "-C", extractDir, "--strip-components=1"]);
+    await downloadRepoTarball(owner, repo, meta.default_branch, tarball);
+    // Resolve the commit alongside extraction (after the download, so a commit
+    // API hiccup never blocks the tarball). Best-effort; `ref` is still stored.
+    const commitPromise = resolveCommitSha(owner, repo, meta.default_branch);
+    await extractRepoArchive(tarball, extractDir);
+    const commit = await commitPromise;
 
     const skillFiles = await findSkillFiles(extractDir);
     if (skillFiles.length === 0) {
@@ -168,6 +143,21 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
 
     // writeSkillBundle copies SKILL.md plus sibling resources into the store.
     await writeSkillBundle(skill, path.dirname(chosen));
+
+    // Record provenance after the canonical bundle is in place so the
+    // fingerprint covers exactly what the store holds.
+    const relativeSkillPath = path.relative(extractDir, chosen).split(path.sep).join("/");
+    const fingerprint = await computeSkillBundleFingerprint(resolveSkillSourceDir("personal", id));
+    const source: SkillSourceMetadata = {
+      provider: "github",
+      repo: meta.full_name || `${owner}/${repo}`,
+      ref: meta.default_branch,
+      ...(commit ? { commit } : {}),
+      path: relativeSkillPath,
+      installedAt: new Date().toISOString(),
+      fingerprint,
+    };
+    await writeSkillSourceMetadata("personal", id, source);
 
     const backup = await runSync()
       .then((r) => r.backup)

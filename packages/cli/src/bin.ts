@@ -12,6 +12,7 @@ import {
   runShareAll,
   teamStatus,
 } from "plexus-agent-config-core";
+import { runSkillsCommand } from "./skills.js";
 import {
   type StartOptions,
   findWebDir,
@@ -34,6 +35,9 @@ ${kleur.bold("Usage:")}
   plexus join <git-url>   subscribe to a team config repo
   plexus pull         refresh the team layer from upstream
   plexus sync [--prefer <agent>]  union Plexus + native config and apply to enabled agents
+  plexus skills check [id] [--json]        check market-installed skills for updates
+  plexus skills update <id> [--force]      update one skill and sync its enabled agents
+  plexus skills update --all [--force]     update every eligible skill
   plexus status       show subscription / sync status
   plexus help         show this help
 `);
@@ -166,6 +170,11 @@ async function main(): Promise<void> {
     case "sync":
       await cmdSync(rest);
       return;
+    case "skills": {
+      const code = await runSkillsCommand(rest);
+      if (code !== 0) process.exit(code);
+      return;
+    }
     case "status":
       await cmdStatus();
       return;
