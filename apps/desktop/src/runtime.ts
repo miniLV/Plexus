@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -17,6 +18,10 @@ export interface ServerLaunch {
 export interface ResolveCliEntryOptions {
   env?: NodeJS.ProcessEnv;
   resolvePackage?: (specifier: string) => string;
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appPath?: string;
+  exists?: (candidate: string) => boolean;
 }
 
 export interface BuildServerLaunchOptions {
@@ -78,15 +83,22 @@ export interface DesktopLaunchConfig {
   nodeBin?: string;
 }
 
+export interface ResolveDesktopConfigOptions {
+  /** Packaged builds only ship production `next start` output, never `next dev`. */
+  isPackaged?: boolean;
+}
+
 /** Resolve the desktop shell's startup configuration from argv + env. */
 export function resolveDesktopLaunchConfig(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
+  options: ResolveDesktopConfigOptions = {},
 ): DesktopLaunchConfig {
   const nodeBin = env.PLEXUS_NODE_BIN?.trim();
+  const requestedMode = resolveLaunchMode(argv, env);
   return {
     preferredPort: resolvePreferredPort(argv, env),
-    mode: resolveLaunchMode(argv, env),
+    mode: options.isPackaged ? "auto" : requestedMode,
     nodeBin: nodeBin ? nodeBin : undefined,
   };
 }
@@ -96,14 +108,56 @@ export function resolveDesktopUserDataDir(homeDir: string): string {
   return path.join(homeDir, ".config", "plexus", "desktop");
 }
 
+/** Directory holding the bundled CLI + web assets in packaged builds. */
+export const PACKAGED_RUNTIME_DIR = "plexus";
+
+/** Path of the bundled CLI entry relative to the Electron resources dir. */
+export const PACKAGED_CLI_ENTRY = path.join(PACKAGED_RUNTIME_DIR, "dist", "bin.js");
+
+/**
+ * Candidate locations of the bundled CLI in a packaged app. electron-builder
+ * copies the staged runtime to `<resources>/plexus`; the app-path fallback
+ * covers builds where `app.asar` sits next to the runtime directory instead.
+ */
+export function packagedCliEntryCandidates(
+  resourcesPath: string | undefined,
+  appPath?: string,
+): string[] {
+  const candidates: string[] = [];
+  if (resourcesPath?.trim()) {
+    candidates.push(path.join(resourcesPath, PACKAGED_CLI_ENTRY));
+  }
+  if (appPath?.trim()) {
+    const resourcesDir = path.basename(appPath) === "app.asar" ? path.dirname(appPath) : appPath;
+    const candidate = path.join(resourcesDir, PACKAGED_CLI_ENTRY);
+    if (!candidates.includes(candidate)) candidates.push(candidate);
+  }
+  return candidates;
+}
+
 /**
  * Locate the CLI entry (`plexus start`) that already knows how to start the
- * existing Plexus dashboard server. `PLEXUS_CLI_BIN` is an escape hatch for
- * packaged builds where the CLI is bundled outside node_modules.
+ * existing Plexus dashboard server.
+ *
+ * Packaged builds ship a self-contained copy of the CLI + dashboard under
+ * `<resources>/plexus`, so they must not resolve `plexus-agent-config` from
+ * node_modules (end users do not have one). Development builds keep resolving
+ * the workspace package. `PLEXUS_CLI_BIN` remains an escape hatch for both.
  */
 export function resolveCliEntry(options: ResolveCliEntryOptions = {}): string {
   const explicit = options.env?.PLEXUS_CLI_BIN?.trim();
   if (explicit) return path.resolve(explicit);
+
+  if (options.isPackaged) {
+    const exists = options.exists ?? existsSync;
+    const candidates = packagedCliEntryCandidates(options.resourcesPath, options.appPath);
+    const found = candidates.find((candidate) => exists(candidate));
+    if (found) return found;
+    const expected = candidates[0] ?? path.join("resources", PACKAGED_CLI_ENTRY);
+    throw new Error(
+      `Could not locate the bundled Plexus CLI in this build. Expected ${expected}; reinstall Plexus, or set PLEXUS_CLI_BIN to a built CLI entry.`,
+    );
+  }
 
   const resolvePackage =
     options.resolvePackage ??

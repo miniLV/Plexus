@@ -93,6 +93,9 @@ export interface DashboardServerOptions {
   cliEntry?: string;
   baseEnv?: NodeJS.ProcessEnv;
   isElectron?: boolean;
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  appPath?: string;
   nodeBin?: string;
   webDir?: string;
   inspectPort?: (port: number) => Promise<PortState>;
@@ -441,6 +444,9 @@ export class DashboardServer {
   private readonly cliEntry: string | undefined;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly isElectron: boolean;
+  private readonly isPackaged: boolean;
+  private readonly resourcesPath: string | undefined;
+  private readonly appPath: string | undefined;
   private readonly nodeBin: string | undefined;
   private readonly webDir: string | undefined;
   private readonly inspectPortFn: (port: number) => Promise<PortState>;
@@ -472,6 +478,9 @@ export class DashboardServer {
     this.cliEntry = options.cliEntry;
     this.baseEnv = options.baseEnv ?? process.env;
     this.isElectron = options.isElectron ?? Boolean(process.versions.electron);
+    this.isPackaged = options.isPackaged ?? false;
+    this.resourcesPath = options.resourcesPath;
+    this.appPath = options.appPath;
     this.nodeBin = options.nodeBin;
     this.webDir = options.webDir;
     this.graceTimeoutMs = options.graceTimeoutMs ?? DEFAULT_GRACE_TIMEOUT_MS;
@@ -623,7 +632,14 @@ export class DashboardServer {
     baseUrl: string,
     generation: number,
   ): Promise<ManagedChild> {
-    const cliEntry = this.cliEntry ?? resolveCliEntry({ env: this.baseEnv });
+    const cliEntry =
+      this.cliEntry ??
+      resolveCliEntry({
+        env: this.baseEnv,
+        isPackaged: this.isPackaged,
+        resourcesPath: this.resourcesPath,
+        appPath: this.appPath,
+      });
     this.assertActive(generation);
     const launch = buildServerLaunch({
       cliEntry,

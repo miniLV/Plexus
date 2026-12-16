@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -475,6 +478,69 @@ describe("DashboardServer", () => {
     await server.ensure();
     await server.stop();
     expect(terminateChild).not.toHaveBeenCalled();
+  });
+
+  it("starts the bundled resources/plexus CLI in a packaged build", async () => {
+    const resourcesPath = mkdtempSync(path.join(tmpdir(), "plexus-packaged-"));
+    const cliEntry = path.join(resourcesPath, "plexus", "dist", "bin.js");
+    mkdirSync(path.dirname(cliEntry), { recursive: true });
+    writeFileSync(cliEntry, "// bundled cli", "utf8");
+
+    try {
+      const child = new FakeChild();
+      const spawnProcess = vi.fn(() => child);
+      const server = new DashboardServer({
+        preferredPort: 7777,
+        inspectPort: freeOrPlexus([]),
+        spawnProcess,
+        probeServer: async () => true,
+        terminateChild: async () => undefined,
+        isElectron: true,
+        isPackaged: true,
+        resourcesPath,
+        baseEnv: {},
+        pollIntervalMs: 1,
+      });
+
+      await server.ensure();
+      expect(spawnProcess.mock.calls[0]?.[0]).toBe(process.execPath);
+      expect(spawnProcess.mock.calls[0]?.[1]).toEqual([
+        cliEntry,
+        "start",
+        "-p",
+        "7777",
+        "--host",
+        "127.0.0.1",
+      ]);
+      expect(spawnProcess.mock.calls[0]?.[2]?.env.ELECTRON_RUN_AS_NODE).toBe("1");
+      await server.stop();
+    } finally {
+      rmSync(resourcesPath, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a clear startup error when the packaged CLI bundle is missing", async () => {
+    const resourcesPath = mkdtempSync(path.join(tmpdir(), "plexus-packaged-missing-"));
+    try {
+      const spawnProcess = vi.fn();
+      const server = new DashboardServer({
+        preferredPort: 7777,
+        inspectPort: freeOrPlexus([]),
+        spawnProcess,
+        probeServer: async () => true,
+        terminateChild: async () => undefined,
+        isElectron: true,
+        isPackaged: true,
+        resourcesPath,
+        baseEnv: {},
+        pollIntervalMs: 1,
+      });
+
+      await expect(server.ensure()).rejects.toThrow(/bundled Plexus CLI/i);
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally {
+      rmSync(resourcesPath, { recursive: true, force: true });
+    }
   });
 });
 

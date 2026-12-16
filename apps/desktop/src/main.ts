@@ -79,13 +79,18 @@ async function runApplication(): Promise<void> {
     preferredPort,
     mode: launchMode,
     nodeBin,
-  } = resolveDesktopLaunchConfig(process.argv, process.env);
+  } = resolveDesktopLaunchConfig(process.argv, process.env, { isPackaged: app.isPackaged });
 
   const server = new DashboardServer({
     preferredPort,
     host: DEFAULT_HOST,
     mode: launchMode,
     nodeBin,
+    // Packaged builds run the self-contained CLI + dashboard copied into
+    // `<resources>/plexus`; development builds resolve the workspace package.
+    isPackaged: app.isPackaged,
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
     onLog: (chunk) => {
       try {
         process.stdout.write(chunk);

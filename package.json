@@ -9,6 +9,7 @@
     "build:core": "npm run build -w plexus-agent-config-core",
     "build:cli": "npm run build -w plexus-agent-config",
     "build:desktop": "npm run build -w plexus-agent-config-desktop",
+    "dist:desktop": "node apps/desktop/scripts/package.mjs",
     "dev": "npm run build:core && npm run dev -w plexus-agent-config-web -- -p 7777",
     "dev:desktop": "npm run dev -w plexus-agent-config-desktop",
     "start": "node packages/cli/dist/bin.js",

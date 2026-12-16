@@ -84,6 +84,10 @@ packages/*/dist
 apps/*/.next
 apps/*/out
 
+# Desktop packaging output (staged runtime + electron-builder artifacts)
+apps/desktop/.packaging/
+apps/desktop/release/
+
 # Nuxt.js build / generate output
 .nuxt
 dist
