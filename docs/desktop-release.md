@@ -119,6 +119,13 @@ npm run dist:desktop -- --mac zip --arm64         # zip only (skips dmg/hdiutil)
 Both `apps/desktop/.packaging/` and `apps/desktop/release/` are gitignored.
 Nothing is uploaded or published by the local script (`--publish never`).
 
+Windows note: Next's `npm run build` can fail with
+`glob error ... EPERM ... Application Data` when the Windows profile contains
+junction points. Point `USERPROFILE` and `HOME` at a clean temp directory for
+the build; CI and the Windows release packaging job do this automatically.
+`.gitattributes` keeps text checkouts at LF so formatting checks match
+Linux/macOS.
+
 Notes:
 
 - The script reuses the Electron version installed by `npm ci`
@@ -298,7 +305,10 @@ a single `release-<tag>` concurrency group with `cancel-in-progress: false`):
    Each job runs `npm run dist:desktop -- <args>`, asserts its expected
    non-empty artifacts with `scripts/release-assets.mjs check-platform`, and
    uploads a unique `desktop-<name>` workflow artifact. Signing secrets are
-   mapped per platform; empty secrets produce ad-hoc/unsigned artifacts.
+   mapped per platform; empty secrets produce ad-hoc/unsigned artifacts. The
+   Windows matrix leg points `USERPROFILE`/`HOME` at a clean temp profile before
+   packaging so Next's build does not scan the default profile's
+   `Application Data` junction (see CI below).
 5. **npm** — runs only after verify, e2e, and desktop success. Uses Node 24.x +
    `id-token: write` for Trusted Publishing, syncs versions from the tag
    (`scripts/bump.mjs`), runs `npm ci`, and calls `npm run release:npm`
@@ -336,6 +346,14 @@ have no tag or dispatch triggers of their own.
   failure.
 - `e2e-advisory` on macOS/Windows Node 22.x (`advisory: true`); hosted-runner
   GUI/tray quirks stay visible without becoming required gates.
+- Windows hardening: `.gitattributes` forces LF checkouts (`* text=auto eol=lf`;
+  binary assets are unset) so Biome does not report CRLF diagnostics on Windows.
+  Windows build/test/package steps point `USERPROFILE` and `HOME` at a clean
+  `$RUNNER_TEMP/plexus-home`; without that, Next's build glob hits EPERM while
+  scanning the default profile's `Application Data` junction. The same step is
+  applied in `_verify.yml`, `_e2e.yml`, and the Windows leg of
+  `release-desktop.yml`. Windows verify/E2E jobs remain advisory until CI proves
+  them reliable.
 - Caches: npm (setup-node), `.cache/electron` + `.cache/electron-builder`
   (Electron/electron-builder downloads), and `.cache/ms-playwright` (Playwright
   browsers), keyed by OS/arch/lockfile. Workspace `.cache/` paths keep the
@@ -477,9 +495,9 @@ arm64, Node 22.23.2 unless noted; no signing secrets, no tag/release/publish):
 
 - `npm ci` accepts the aligned `package.json`/`package-lock.json` metadata
   (`engines.node`, `yaml` test dependency).
-- `npm run verify` passes on Node 22.23.2 and on Node 24.18.0 (the npm publish
-  job uses Node 24); all suites pass (core 127, CLI 46, web 57, desktop 127,
-  scripts 76) and all builds succeed.
+- `npm run verify` passes on Node 22.23.2 (final tree; core 127, CLI 46, web 57,
+  desktop 127, scripts 80) and passed earlier on Node 24.18.0 (the npm publish
+  job runtime); all builds succeed.
 - `npm run typecheck` passes; `npm run test:e2e` passes (10 Playwright web tests
   + 1 Electron smoke test).
 - `npm run release:npm:dry` passes end to end without publishing: verify, pack,
@@ -492,19 +510,28 @@ arm64, Node 22.23.2 unless noted; no signing secrets, no tag/release/publish):
   detection, release asset-name assertions, and CLI exit codes.
 - `scripts/bundle-npm-deps.test.mjs` (5 tests) covers rewriting and detecting
   bare core specifiers in all compiled CLI modules.
-- `scripts/workflows.test.mjs` (17 tests) parses all workflow YAML and asserts
+- `scripts/workflows.test.mjs` (21 tests) parses all workflow YAML and asserts
   the single release entry (`publish-npm.yml`), Trusted Publishing job
   placement, verify/E2E/desktop/npm/release gating, caches, Linux-only
-  Xvfb/apt steps, timestamp-before-upload ordering, one upload call, and the
-  Node toolchain files.
+  Xvfb/apt steps, timestamp-before-upload ordering, one upload call, the Node
+  toolchain files, `.gitattributes` LF enforcement, and the Windows
+  clean-profile isolation steps in verify, E2E, and desktop packaging.
 - `actionlint` v1.7.12 (local tool, not a repo dependency) reports no issues for
   `.github/workflows/*.yml`; `git diff --check` is clean.
+- Windows CI follow-up: reviewed failing PR #23 runs (`verify` Windows: Biome
+  CRLF diagnostics; `e2e` Windows: Next build `EPERM` on
+  `C:\Users\runneradmin\Application Data`), then added `.gitattributes` LF
+  enforcement and clean `USERPROFILE`/`HOME` steps for Windows verify, E2E, and
+  desktop packaging. Verified `.gitattributes` produces LF checkouts even with
+  `core.autocrlf=true` in a temp Git repo; PowerShell steps were validated by
+  YAML/actionlint and workflow tests, not executed on a Windows host.
 
 Not verified locally (needs GitHub-hosted runs or credentials): the full CI
 matrix on GitHub runners (Ubuntu 20.19.6/20.x/22.x, macOS 20.x/22.x, advisory
-Windows), the Linux Xvfb E2E dependency install on `ubuntu-24.04`,
-macOS/Windows advisory E2E, the four-platform desktop package matrix, an actual
-`workflow_dispatch` recovery run, npm Trusted Publishing publish, GitHub Release
-asset upload, and signing/notarization/Gatekeeper/SmartScreen acceptance. The
-first real tag after this merges (v0.0.20+) will be the first end-to-end
-exercise; pre-#20 tags cannot be rebuilt through the orchestrator.
+Windows — including the new LF-checkout and clean-profile Windows fixes), the
+Linux Xvfb E2E dependency install on `ubuntu-24.04`, macOS/Windows advisory
+E2E, the four-platform desktop package matrix, an actual `workflow_dispatch`
+recovery run, npm Trusted Publishing publish, GitHub Release asset upload, and
+signing/notarization/Gatekeeper/SmartScreen acceptance. The first real tag after
+this merges (v0.0.20+) will be the first end-to-end exercise; pre-#20 tags
+cannot be rebuilt through the orchestrator.

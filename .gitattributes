@@ -1,0 +1,24 @@
+# Normalize text files to LF in the repository and in working trees so Windows
+# checkouts match Linux/macOS output (Biome rejects CRLF diagnostics and line
+# endings should not vary by platform).
+* text=auto eol=lf
+
+# Never line-ending normalize binary assets.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.tgz binary
+*.dmg binary
+*.exe binary
+*.AppImage binary
+*.deb binary
