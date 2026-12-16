@@ -1,4 +1,26 @@
-name: publish npm
+name: release
+
+# Single release orchestrator.
+#
+# IMPORTANT — this filename is load-bearing:
+#   npm Trusted Publishing for `plexus-agent-config` is configured for workflow
+#   filename `publish-npm.yml` (issue #1). npm validates the entry/calling
+#   workflow filename, so this file MUST remain the tag / workflow_dispatch entry
+#   that invokes the npm publish job. Do not rename it, and do not move the npm
+#   publish job into a reusable workflow called from another entry workflow
+#   (for example release.yml). The desktop build helper (`release-desktop.yml`)
+#   and GitHub Release helper (`release.yml`) are reusable `workflow_call`
+#   workflows called from here and have no tag triggers of their own.
+#
+# Pipeline:
+#   resolve tag -> verify (unit + build matrix) + e2e (web + Electron smoke)
+#     -> build 4-platform desktop artifacts -> publish npm (trusted publishing)
+#     -> create/update GitHub Release + SHA256SUMS.txt + asset assertions.
+#
+# Publishing is gated on verify, E2E, and desktop artifact success. Re-running
+# (or dispatching the same tag) is idempotent: release-npm.mjs skips an already
+# published version and verifies it, and release assets are replaced with
+# `--clobber`. The tag must include the desktop/release pipeline (v0.0.20+).
 
 on:
   push:
@@ -7,54 +29,134 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to publish/verify, for example v0.0.19"
+        description: "Existing vX.Y.Z tag to (re)build and publish (must include the desktop/release pipeline)"
         required: true
         type: string
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
-  group: publish-npm-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: publish plexus-agent-config
+  resolve:
+    name: resolve release tag
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Resolve release tag
         id: release
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            tag="$INPUT_TAG"
           else
             tag="${GITHUB_REF_NAME}"
           fi
 
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Tag must look like vX.Y.Z: $tag" >&2
+            echo "Release tag must look like vX.Y.Z: $tag" >&2
+            exit 1
+          fi
+
+          git fetch --tags --force
+          if ! git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            echo "Release tag $tag does not exist in the repository" >&2
+            exit 1
+          fi
+
+          version="${tag#v}"
+          tag_version="$(git show "$tag:package.json" | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')"
+          if [[ "$tag_version" != "$version" ]]; then
+            echo "Release tag $tag does not match package.json version $tag_version at that tag" >&2
             exit 1
           fi
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+  verify:
+    name: verify (${{ matrix.os }} / node ${{ matrix.node }})
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: "20.x" }
+          - { os: ubuntu-latest, node: "22.x" }
+          - { os: macos-latest, node: "22.x" }
+    uses: ./.github/workflows/_verify.yml
+    with:
+      ref: ${{ needs.resolve.outputs.tag }}
+      os: ${{ matrix.os }}
+      node: ${{ matrix.node }}
+
+  e2e:
+    name: e2e + Electron smoke (ubuntu-24.04 / node 22.x)
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_e2e.yml
+    with:
+      ref: ${{ needs.resolve.outputs.tag }}
+      os: ubuntu-24.04
+      node: "22.x"
+
+  desktop:
+    name: build desktop artifacts
+    needs: [resolve, verify, e2e]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-desktop.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+      version: ${{ needs.resolve.outputs.version }}
+    secrets: inherit
+
+  npm:
+    name: publish plexus-agent-config to npm
+    needs: [resolve, verify, e2e, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # `release-npm.mjs` runs the browser-free `npm run verify`; Electron is
+      # never launched, so skip the binary download during `npm ci`.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve.outputs.tag }}
           fetch-depth: 0
-          ref: ${{ steps.release.outputs.tag }}
 
       - name: Overlay release scripts from default branch
         if: github.event_name == 'workflow_dispatch'
         shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          default_branch="${{ github.event.repository.default_branch }}"
-          git fetch origin "$default_branch"
-          git checkout "origin/$default_branch" -- \
+          set -euo pipefail
+          git fetch origin "$DEFAULT_BRANCH"
+          git checkout "origin/$DEFAULT_BRANCH" -- \
             scripts/release-npm.mjs \
             scripts/release-npm-lib.mjs \
             scripts/version-files.mjs
@@ -63,14 +165,18 @@ jobs:
       - name: Setup Node for npm trusted publishing
         uses: actions/setup-node@v4
         with:
+          # Trusted publishing requires Node >= 22.14 and npm >= 11.5.1.
           node-version: "24.x"
           registry-url: "https://registry.npmjs.org"
           cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Sync versions from tag
         shell: bash
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
         run: |
-          VERSION="${{ steps.release.outputs.version }}"
+          set -euo pipefail
           echo "Syncing all packages to version $VERSION"
           node scripts/bump.mjs "$VERSION"
 
@@ -79,5 +185,16 @@ jobs:
 
       - name: Publish to npm
         env:
-          GITHUB_REF_NAME: ${{ steps.release.outputs.tag }}
+          GITHUB_REF_NAME: ${{ needs.resolve.outputs.tag }}
         run: npm run release:npm
+
+  github-release:
+    name: publish GitHub release + checksums
+    needs: [resolve, verify, e2e, desktop, npm]
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+      version: ${{ needs.resolve.outputs.version }}

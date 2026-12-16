@@ -1,58 +1,75 @@
-name: release
+name: github release (reusable)
+
+# Reusable GitHub Release publisher called by the release orchestrator
+# (.github/workflows/publish-npm.yml) after tests, desktop artifacts, and the
+# npm publish have succeeded. It has no tag or dispatch triggers of its own.
+#
+# Publish order is deliberate:
+#   1. assert the downloaded artifact set is exactly the 7 expected files and
+#      generate + verify SHA256SUMS.txt;
+#   2. create/update the release;
+#   3. verify the release timestamp while no assets are attached yet
+#      (verify-release.mjs rebuilds a backdated release, which would otherwise
+#      drop attached assets);
+#   4. upload artifacts + SHA256SUMS.txt once with --clobber;
+#   5. assert the uploaded asset names are exactly the expected 8 assets.
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: "Existing tag to publish, for example v0.0.11"
+        description: "Release tag (vX.Y.Z)"
+        required: true
+        type: string
+      version:
+        description: "Package version (X.Y.Z)"
         required: true
         type: string
 
 permissions:
   contents: write
-
-concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  actions: read
 
 jobs:
-  github-release:
-    name: publish GitHub release
+  publish:
+    name: publish GitHub release + checksums
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout release scripts
+        uses: actions/checkout@v4
         with:
+          # Build/test jobs check out the tag; on manual dispatch for an
+          # existing tag, run the current release scripts from the default
+          # branch so recovery uses the latest asset/checksum logic.
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || inputs.tag }}
+          # Full history/tags so `gh release create --verify-tag` can resolve
+          # the tag locally even on a default-branch dispatch checkout.
           fetch-depth: 0
 
-      - name: Resolve release tag
-        id: release
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="${GITHUB_REF_NAME}"
-          fi
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: desktop-*
+          merge-multiple: true
 
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release tag must look like vX.Y.Z: $tag" >&2
-            exit 1
-          fi
-
-          git fetch --tags --force
-          git rev-parse "$tag" >/dev/null
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Assert artifact set and generate + verify SHA256SUMS.txt
+        env:
+          VERSION: ${{ inputs.version }}
+        run: >-
+          node scripts/release-assets.mjs prepare
+          --version "$VERSION"
+          --dir artifacts
+          --checksums SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
+          TAG: ${{ inputs.tag }}
         shell: bash
         run: |
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --title "$TAG" \
@@ -67,10 +84,29 @@ jobs:
               --latest
           fi
 
-      - name: Verify release timestamp
+      - name: Verify release timestamp before uploading assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
+          TAG: ${{ inputs.tag }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        shell: bash
         run: node scripts/verify-release.mjs "$TAG"
+
+      - name: Upload assets once (desktop artifacts + checksums)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" artifacts/* SHA256SUMS.txt --clobber
+
+      - name: Assert uploaded release asset names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json assets --jq '.assets[].name' > release-assets.txt
+          node scripts/release-assets.mjs assert-assets --version "$VERSION" --assets release-assets.txt

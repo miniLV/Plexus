@@ -4,8 +4,15 @@
  *
  * A release whose `published_at` lands *before* its `created_at` shows up in
  * the wrong place on the releases page (this bit v0.0.11, v0.0.12 and
- * v0.0.16). After release.yml creates or edits the release it calls this
+ * v0.0.16). After the release job creates or edits the release it calls this
  * script, which rebuilds the release if the timestamp is backdated.
+ *
+ * IMPORTANT: the release job calls this BEFORE attaching release assets.
+ * Rebuilding deletes and recreates the release, which would drop already
+ * attached assets; the GitHub Release helper (.github/workflows/release.yml,
+ * called by the publish-npm.yml orchestrator) therefore runs the timestamp
+ * guard before its single `gh release upload`. On a re-dispatch the full
+ * expected asset set is uploaded again after this check.
  *
  * Usage (from release.yml):
  *   node scripts/verify-release.mjs "$TAG"
