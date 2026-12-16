@@ -34,6 +34,7 @@ workspace `package.json` files must stay on the same version:
 
 - `package.json`
 - `apps/web/package.json`
+- `apps/desktop/package.json`
 - `packages/core/package.json`
 - `packages/cli/package.json`
 
@@ -81,6 +82,19 @@ Plexus/
 ├── CLAUDE.md                      # this file
 ├── AGENTS.md                      # agent-facing instructions if present
 ├── apps/
+│   ├── desktop/                   # Electron shell; reuses the web dashboard + CLI server
+│   │   ├── src/
+│   │   │   ├── main.ts            # app lifecycle, window, tray, single-instance lock
+│   │   │   ├── server.ts          # reuse/start/stop the existing dashboard server
+│   │   │   ├── runtime.ts         # ports, launch mode, CLI entry, child env
+│   │   │   ├── tray.ts            # tray routes + menu template
+│   │   │   ├── navigation.ts      # same-origin / external-link policy
+│   │   │   ├── assets.ts          # tray / app icon resolution
+│   │   │   └── loading-page.ts    # startup placeholder page
+│   │   ├── test/                  # vitest tests for the shell modules
+│   │   ├── assets/                # trayTemplate.png, tray.png, icon.png
+│   │   ├── scripts/launch.mjs     # local Electron launcher (strips ELECTRON_RUN_AS_NODE)
+│   │   └── package.json
 │   └── web/                       # Next.js App Router dashboard
 │       ├── app/
 │       │   ├── layout.tsx         # shell: sidebar, topbar, theme provider
@@ -146,7 +160,7 @@ Plexus/
 │   │   └── package.json
 │   └── cli/
 │       ├── src/bin.ts             # `plexus` command
-│       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port parsing, next spawn
+│       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port/mode/host parsing, next spawn
 │       ├── test/                  # vitest tests for the start bootstrap
 │       └── package.json
 ├── docs/refactor/                 # PRD, design, architecture, mockups
@@ -163,7 +177,11 @@ Plexus/
 - Local imports in TS use `.js` extensions.
 - `apps/web` and `packages/cli` depend on `plexus-agent-config-core` with an exact version
   pin matching the monorepo version.
+- `apps/desktop` is a private Electron workspace. It depends on `plexus-agent-config`
+  (the CLI) with an exact version pin and reuses the existing dashboard server and
+  store/API surface; do not add a second store or duplicate sync/API logic there.
 - `packages/core` must stay free of React, Next.js, DOM, or browser-only APIs.
+- `packages/cli` must stay independent of `apps/desktop`.
 - Prefer small, surgical changes. Do not refactor adjacent code unless the
   user asked or the change is required for the task.
 
@@ -918,7 +936,91 @@ Components:
 
 ---
 
-## 7. CLI And Scripts
+## 7. Desktop Shell
+
+`apps/desktop` is an Electron + TypeScript shell around the existing dashboard.
+It does **not** reimplement skills, market, sync, rules, or any store/API logic:
+it starts (or reuses) the existing `plexus` dashboard server and loads the
+existing Next.js UI in a `BrowserWindow`. The canonical store remains
+`~/.config/plexus/`; Electron's Chromium profile is also kept under that single
+Plexus-owned root, at `~/.config/plexus/desktop/`.
+
+### Files
+
+- `src/main.ts`: single-instance lock, window lifecycle, tray wiring, quit cleanup.
+- `src/server.ts`: `DashboardServer` owns at most one app-level server; it probes
+  for an existing Plexus server (page title, with the static favicon as a fast
+  fallback while Next dev compiles), picks a free port, spawns the existing CLI
+  server, waits for the dashboard marker, and terminates the whole process tree
+  on quit.
+- `src/runtime.ts`: preferred port, launch mode, CLI entry resolution, child
+  launch env.
+- `src/tray.ts`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
+  menu template.
+- `src/navigation.ts`: same-origin navigation is allowed; other http(s)/mailto
+  links open in the system browser; unsafe schemes and malformed URLs are denied.
+- `src/assets.ts` + `assets/`: template menu bar icon for macOS, color tray icon
+  for Windows/Linux, and the app icon.
+- `src/loading-page.ts`: tiny self-contained startup page shown while the
+  dashboard server starts/compiles.
+- `scripts/launch.mjs`: local launcher that strips an inherited
+  `ELECTRON_RUN_AS_NODE` flag and builds the CLI on demand.
+
+### Behavior
+
+- **Server reuse / single server:** `DashboardServer.ensure()` probes the
+  preferred port (`PLEXUS_PORT` or `--port`, default `7777`) and successive
+  ports. A Plexus dashboard found there is reused; the first free port is used
+  to start the existing CLI as `plexus start -p <port> --host 127.0.0.1 ...`
+  (so desktop-spawned Next binds loopback only); if the whole 20-port window is
+  occupied, an OS-assigned port is used. Concurrent `ensure()` calls share one
+  startup promise, and `app.requestSingleInstanceLock()` focuses the existing
+  app instead of starting a second instance/server.
+- **Dev mode:** `--dev` / `PLEXUS_DESKTOP_MODE=dev` forces `next dev`; otherwise
+  an existing `.next/` production build is preferred, matching the CLI.
+- **Tray / menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
+  `MCP Servers`, and `Quit Plexus`. Route entries navigate the main window to
+  the matching dashboard route. The icon is a template image on macOS and a
+  color icon on Windows/Linux.
+- **Window lifecycle:** closing the window hides it rather than quitting, so
+  the app stays available from the tray on every platform. `Quit Plexus` or
+  Cmd+Q runs `before-quit` cleanup: the owned server is stopped (a reused
+  external server is left running), the window closes, and the app exits.
+- **External links:** GitHub/external links open in the system browser instead
+  of spawning Electron windows.
+- **Startup failures:** if the server cannot start, the shell shows the server
+  output in an error dialog and exits. Closing the loading window during startup
+  does not stop the server or quit the app.
+
+### Launch environment
+
+- `PLEXUS_PORT` / `--port <port>`: preferred dashboard port (default `7777`).
+- `PLEXUS_DESKTOP_MODE=dev` / `--dev`: force Next dev mode.
+- `PLEXUS_CLI_BIN`: override the CLI entry (default resolves the workspace
+  `plexus-agent-config` build).
+- `PLEXUS_WEB_DIR`: passed through to the CLI web-dir lookup.
+- `PLEXUS_NODE_BIN`: run the CLI/Next server with a specific Node binary;
+  otherwise the desktop uses Electron's Node runtime
+  (`ELECTRON_RUN_AS_NODE=1`).
+
+Commands from the repo root:
+
+```text
+npm run dev:desktop    # build desktop TS + launch Electron in dev mode
+npm run start:desktop  # build desktop TS + launch Electron (prefers .next)
+npm run build:desktop  # tsc for apps/desktop
+npm run test:desktop   # vitest for the shell modules
+```
+
+Packaging, signing, `.icns`/`.ico` icons, electron-builder configuration, and
+release artifacts are intentionally out of scope for the shell (follow-up:
+issue #18). The tray menu and window lifecycle are smoke-tested on macOS;
+Windows and Linux share the same menu/lifecycle code path and icon assets but
+are not yet manually verified.
+
+---
+
+## 8. CLI And Scripts
 
 ### CLI
 
@@ -928,7 +1030,7 @@ Commands:
 
 ```text
 plexus
-plexus start [port] [-p <port>]
+plexus start [port] [-p <port>] [--dev|--prod] [--host <host>]
 plexus detect
 plexus join <git-url>
 plexus pull
@@ -948,17 +1050,27 @@ when refused or failing. `--json` prints the raw core result.
 `plexus` / `plexus start` locates `apps/web`, resolves the Next.js CLI from
 that directory, and runs it with the current Node binary:
 
-- `next start` if `.next/` exists
-- otherwise `next dev`
+- `next start` if `.next/` exists (or `--prod` is passed)
+- otherwise `next dev` (`--dev` forces this even when `.next/` exists)
 
 It deliberately does not spawn `npm`: on Windows `npm` is an `npm.cmd` shim
 that `spawn()` cannot execute (issue #9 ENOENT). Keep it that way. Both a
 positional port (`plexus start 7778`) and `-p <port>` are honored.
+`--host <host>` / `-H <host>` is forwarded to Next as `-H`; the desktop shell
+uses `--host 127.0.0.1` so its server stays loopback-only. `PLEXUS_WEB_DIR`
+overrides the web directory lookup (useful for the desktop shell and packaged
+builds).
 
-The bootstrap logic is unit-tested in `packages/cli/test/start.test.ts`
-(`npm run test:cli`, part of `npm run verify`). The tests pin the two issue #9
-regressions: the spawn command must be `process.execPath` (never `npm`), and
-positional ports must be honored.
+Signals are forwarded to the Next child (`SIGINT`/`SIGTERM`), and the CLI waits
+for Next to exit before exiting itself so parent process-group cleanup sees the
+whole tree disappear.
+
+The bootstrap logic is unit-tested in `packages/cli/test/start.test.ts`,
+`packages/cli/test/bin-start.test.ts`, and
+`packages/cli/test/bin-start-flags.test.ts` (`npm run test:cli`, part of
+`npm run verify`). The tests pin the issue #9 regressions (the spawn command
+must be `process.execPath`, never `npm`; positional ports must be honored) plus
+the desktop-facing `--dev`/`--host` flags and signal forwarding.
 
 This is convenient for the monorepo and `npm link`. A fully packaged
 zero-install `npx plexus` distribution is still a release-hardening item;
@@ -970,17 +1082,21 @@ Root `package.json`:
 
 ```text
 npm run dev          # web dev server on :7777
-npm run build        # build all workspaces
+npm run dev:desktop  # Electron desktop shell in dev mode
+npm run start:desktop # Electron desktop shell, preferring a production build
+npm run build        # build core + web + cli + desktop
 npm run build:core
 npm run build:cli
+npm run build:desktop
 npm run typecheck
 npm run test
 npm run test:core
 npm run test:cli
+npm run test:desktop
 npm run test:scripts
 npm run test -w plexus-agent-config-web  # Skills page update view-model
 npm run check        # biome check
-npm run verify       # biome + core/cli/scripts tests + all builds
+npm run verify       # biome + core/cli/desktop/script tests + all builds
 npm run bump:patch
 npm run release:patch
 npm run ship -- "<subject>"
@@ -1006,7 +1122,7 @@ not be included.
 
 ---
 
-## 8. Development Rules
+## 9. Development Rules
 
 ### Communication
 
@@ -1067,7 +1183,7 @@ after confirming it is Plexus-related.
 
 ---
 
-## 9. Validation Checklist
+## 10. Validation Checklist
 
 For code or behavior changes, run:
 
@@ -1101,6 +1217,23 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/api/backups
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/debug
 ```
 
+For desktop shell changes, run the focused tests/build and a manual smoke:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$PATH"
+cd /path/to/Plexus
+npm run test:desktop
+npm run build:desktop
+npm run start:desktop
+```
+
+Manual desktop smoke: the dashboard opens in a window; the tray/menu bar icon
+lists the routes; closing the window keeps the app in the tray; a second launch
+focuses the existing instance instead of starting a second server; `Quit Plexus`
+stops the owned server and releases its port. When a Plexus server is already
+running on the preferred port, the shell should reuse it; quitting the desktop
+app must leave that external server running.
+
 After sync-related changes, also verify no inline backup residue:
 
 ```bash
@@ -1117,7 +1250,7 @@ git diff --check -- CLAUDE.md AGENTS.md
 
 ---
 
-## 10. Known Limitations And Roadmap
+## 11. Known Limitations And Roadmap
 
 ### Suggested Next Session Plan
 
@@ -1175,6 +1308,16 @@ Current limitations:
 - Secrets are plaintext in the local store.
 - Packaged `npx plexus` distribution is not fully hardened.
 - Windows is unverified.
+- The desktop shell is a development shell: it spawns the workspace CLI and is
+  not yet a self-contained packaged app. Packaging, signing, `.icns`/`.ico`
+  icons, and bundled runtime are follow-up work (issue #18).
+- The desktop tray menu and window lifecycle are smoke-tested on macOS only;
+  Windows/Linux tray behavior is unverified.
+- The desktop shell has no compact menu bar panel, launch-at-login, or
+  auto-update (explicitly out of scope for the shell).
+- `scripts/bump.mjs`, `scripts/release-commit.mjs`, and
+  `scripts/release-npm.mjs` do not yet include `apps/desktop/package.json` in
+  their workspace version lists; update them with the desktop release work.
 
 Recently important fixes that must not regress:
 
@@ -1185,10 +1328,19 @@ Recently important fixes that must not regress:
 - Legacy residue cleanup hides/quarantines old `.plexus-backup-*` entries.
 - Instruction file edits snapshot with `snapshotSingleFile()`.
 - Debug snapshots must not include file contents.
+- Desktop window close hides to the tray instead of quitting; Quit stops only
+  the server the desktop owns and waits for the whole CLI/Next process group to
+  exit before the app quits.
+- Desktop reuses an existing Plexus server when one is running and starts at
+  most one app-level server; shell-spawned Next binds `127.0.0.1` only.
+- Desktop Chromium user data stays under `~/.config/plexus/desktop/`, not an
+  OS-specific app-support directory.
+- Closing the loading window during startup must not stop the dashboard server
+  or quit the app.
 
 ---
 
-## 11. Quick Reference
+## 12. Quick Reference
 
 | Question | File |
 |---|---|
@@ -1219,7 +1371,14 @@ Recently important fixes that must not regress:
 | Skills market search/install/update | `packages/core/src/market/` |
 | Debug snapshot | `packages/core/src/debug/index.ts` |
 | CLI | `packages/cli/src/bin.ts` |
+| CLI dashboard bootstrap | `packages/cli/src/start.ts` |
 | CLI skill update commands | `packages/cli/src/skills.ts` |
+| Desktop Electron entry / lifecycle | `apps/desktop/src/main.ts` |
+| Desktop server reuse/start/stop | `apps/desktop/src/server.ts` |
+| Desktop launch config / env | `apps/desktop/src/runtime.ts` |
+| Desktop tray routes and menu | `apps/desktop/src/tray.ts` |
+| Desktop navigation / external-link policy | `apps/desktop/src/navigation.ts` |
+| Desktop tray/app icons | `apps/desktop/assets/` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |
 | Dashboard | `apps/web/app/page.tsx` |
 | Skills market UI | `apps/web/components/skills-market.tsx` |

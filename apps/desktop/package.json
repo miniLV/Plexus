@@ -1,0 +1,35 @@
+{
+  "name": "plexus-agent-config-desktop",
+  "version": "0.0.19",
+  "private": true,
+  "description": "Electron desktop shell for the Plexus local dashboard.",
+  "type": "module",
+  "main": "dist/main.js",
+  "license": "Apache-2.0",
+  "homepage": "https://minilv.github.io/Plexus/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miniLV/Plexus.git",
+    "directory": "apps/desktop"
+  },
+  "bugs": {
+    "url": "https://github.com/miniLV/Plexus/issues"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "npm run build && node scripts/launch.mjs --dev",
+    "start": "npm run build && node scripts/launch.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "plexus-agent-config": "0.0.19"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.7",
+    "electron": "39.8.10",
+    "typescript": "^5.4.5",
+    "vitest": "^4.1.5"
+  }
+}
