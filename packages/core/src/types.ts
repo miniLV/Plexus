@@ -80,6 +80,36 @@ export interface MCPServerDef {
   enabledAgents: AgentId[];
 }
 
+export type SkillSourceProvider = "github";
+
+/**
+ * Provenance for a skill installed from a tracked external source.
+ *
+ * Persisted in the sibling `.plexus.json` sidecar, never in `SKILL.md`
+ * frontmatter, so agent-native skill files stay clean.
+ */
+export interface SkillSourceMetadata {
+  provider: SkillSourceProvider;
+  /** Repository reference, e.g. "owner/repo". */
+  repo: string;
+  /** Ref that was downloaded, e.g. the repository default branch. */
+  ref?: string;
+  /** Commit SHA resolved for `ref` at install time. */
+  commit?: string;
+  /** Path to the selected `SKILL.md` within the source repository. */
+  path?: string;
+  /** ISO-8601 timestamp of the last install/update into the Plexus store. */
+  installedAt?: string;
+  /** Deterministic fingerprint of the canonical bundle (sidecar excluded). */
+  fingerprint: string;
+}
+
+/** Contents of the per-skill `.plexus.json` sidecar. */
+export interface SkillSidecar {
+  enabledAgents?: AgentId[];
+  source?: SkillSourceMetadata;
+}
+
 export interface SkillDef {
   /** Stable id, also used as folder name. */
   id: string;
@@ -92,6 +122,8 @@ export interface SkillDef {
   frontmatter?: Record<string, unknown>;
   layer: ConfigLayer;
   enabledAgents: AgentId[];
+  /** Optional provenance for skills installed from a tracked source. */
+  source?: SkillSourceMetadata;
 }
 
 export interface RulesCanonicalStatus {

@@ -1,7 +1,14 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
-import type { AgentId, ConfigLayer, SkillDef } from "../types.js";
+import type {
+  AgentId,
+  ConfigLayer,
+  SkillDef,
+  SkillSidecar,
+  SkillSourceMetadata,
+} from "../types.js";
 import { ensureDir, pathExists } from "./fs-utils.js";
 import { ALL_AGENTS, PLEXUS_PATHS } from "./paths.js";
 import { ensureStoreScaffolding, layerRoot } from "./scaffolding.js";
@@ -12,8 +19,8 @@ function skillsRoot(layer: ConfigLayer): string {
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
-/** Hidden sidecar file Plexus uses to persist per-skill enabledAgents. */
-const SIDECAR_FILE = ".plexus.json";
+/** Hidden sidecar file Plexus uses to persist per-skill Plexus metadata. */
+export const SKILL_SIDECAR_FILE = ".plexus.json";
 
 function stripPlexusKeys(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith("plexus_")));
@@ -107,7 +114,7 @@ export async function readSkills(layer: ConfigLayer): Promise<SkillDef[]> {
     const id = entry.name;
     const name = stringValue(frontmatter.name) ?? stringValue(nestedFrontmatter.name) ?? entry.name;
     const nestedDescription = descriptionValue(nestedFrontmatter.description);
-    const sidecarAgents = await readSkillSidecar(layer, entry.name);
+    const sidecar = await readSkillSidecar(layer, entry.name);
     skills.push({
       id,
       name,
@@ -115,35 +122,169 @@ export async function readSkills(layer: ConfigLayer): Promise<SkillDef[]> {
       body: normalizedBody,
       frontmatter: stripPlexusKeys({ ...nestedFrontmatter, ...frontmatter }),
       layer,
-      enabledAgents: (sidecarAgents ?? ALL_AGENTS).filter((a) => ALL_AGENTS.includes(a)),
+      enabledAgents: (sidecar?.enabledAgents ?? ALL_AGENTS).filter((a) => ALL_AGENTS.includes(a)),
+      ...(sidecar?.source ? { source: sidecar.source } : {}),
     });
   }
   return skills;
 }
 
 function sidecarPath(layer: ConfigLayer, id: string): string {
-  return path.join(skillsRoot(layer), id, SIDECAR_FILE);
+  return path.join(skillsRoot(layer), id, SKILL_SIDECAR_FILE);
 }
 
-async function readSkillSidecar(layer: ConfigLayer, id: string): Promise<AgentId[] | undefined> {
+function parseSkillSource(value: unknown): SkillSourceMetadata | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const provider = stringValue(record.provider);
+  const repo = stringValue(record.repo);
+  const fingerprint = stringValue(record.fingerprint);
+  if (provider !== "github" || !repo || !fingerprint) return undefined;
+
+  const ref = stringValue(record.ref);
+  const commit = stringValue(record.commit);
+  const skillPath = stringValue(record.path);
+  const installedAt = stringValue(record.installedAt);
+  return {
+    provider,
+    repo,
+    ...(ref ? { ref } : {}),
+    ...(commit ? { commit } : {}),
+    ...(skillPath ? { path: skillPath } : {}),
+    ...(installedAt ? { installedAt } : {}),
+    fingerprint,
+  };
+}
+
+function normalizeSkillSource(source: SkillSourceMetadata): SkillSourceMetadata {
+  return {
+    provider: source.provider,
+    repo: source.repo,
+    ...(source.ref ? { ref: source.ref } : {}),
+    ...(source.commit ? { commit: source.commit } : {}),
+    ...(source.path ? { path: source.path } : {}),
+    ...(source.installedAt ? { installedAt: source.installedAt } : {}),
+    fingerprint: source.fingerprint,
+  };
+}
+
+/**
+ * Read the per-skill `.plexus.json` sidecar.
+ *
+ * Returns `undefined` when the sidecar is missing or unreadable; unknown or
+ * malformed source metadata is ignored so pre-existing skills keep loading.
+ */
+export async function readSkillSidecar(
+  layer: ConfigLayer,
+  id: string,
+): Promise<SkillSidecar | undefined> {
+  let parsed: unknown;
   try {
-    const raw = await fs.readFile(sidecarPath(layer, id), "utf8");
-    const parsed = JSON.parse(raw) as { enabledAgents?: unknown };
-    if (!Array.isArray(parsed.enabledAgents)) return undefined;
-    return parsed.enabledAgents.filter(
-      (a): a is AgentId => typeof a === "string" && ALL_AGENTS.includes(a as AgentId),
-    );
+    parsed = JSON.parse(await fs.readFile(sidecarPath(layer, id), "utf8"));
   } catch {
     return undefined;
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+
+  const record = parsed as Record<string, unknown>;
+  const sidecar: SkillSidecar = {};
+  if (Array.isArray(record.enabledAgents)) {
+    sidecar.enabledAgents = record.enabledAgents.filter(
+      (a): a is AgentId => typeof a === "string" && ALL_AGENTS.includes(a as AgentId),
+    );
+  }
+  const source = parseSkillSource(record.source);
+  if (source) sidecar.source = source;
+  return sidecar;
 }
 
-async function writeSkillSidecar(skill: SkillDef): Promise<void> {
-  await fs.writeFile(
-    sidecarPath(skill.layer, skill.id),
-    JSON.stringify({ enabledAgents: skill.enabledAgents }, null, 2),
-    "utf8",
-  );
+/**
+ * Write the per-skill `.plexus.json` sidecar. This replaces the whole sidecar;
+ * callers changing only `enabledAgents` should go through `writeSkill` or
+ * `writeSkillSourceMetadata` so existing `source` metadata is preserved.
+ */
+export async function writeSkillSidecar(
+  layer: ConfigLayer,
+  id: string,
+  sidecar: SkillSidecar,
+): Promise<void> {
+  const payload: SkillSidecar = {};
+  if (sidecar.enabledAgents) payload.enabledAgents = sidecar.enabledAgents;
+  if (sidecar.source) payload.source = normalizeSkillSource(sidecar.source);
+  await fs.writeFile(sidecarPath(layer, id), JSON.stringify(payload, null, 2), "utf8");
+}
+
+/**
+ * Write source metadata for an existing skill while keeping `enabledAgents`.
+ *
+ * Used by the market install path after the canonical bundle is in place.
+ */
+export async function writeSkillSourceMetadata(
+  layer: ConfigLayer,
+  id: string,
+  source: SkillSourceMetadata,
+): Promise<void> {
+  const existing = await readSkillSidecar(layer, id);
+  await writeSkillSidecar(layer, id, {
+    enabledAgents: existing?.enabledAgents ?? [...ALL_AGENTS],
+    source,
+  });
+}
+
+interface BundleEntry {
+  path: string;
+  kind: "file" | "symlink";
+  data: Buffer;
+}
+
+function compareBundlePaths(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Compute a deterministic SHA-256 fingerprint of a canonical skill bundle.
+ *
+ * Covers every file and symlink under the bundle directory (relative paths
+ * normalized to `/`, sorted) and excludes the Plexus `.plexus.json` sidecar and
+ * OS noise like `.DS_Store`, so sidecar rewrites never look like bundle edits.
+ * Symlinks are hashed by their link target instead of being followed.
+ */
+export async function computeSkillBundleFingerprint(skillDir: string): Promise<string> {
+  const entries: BundleEntry[] = [];
+  const pending: Array<{ dir: string; rel: string }> = [{ dir: skillDir, rel: "" }];
+
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    const dirents = await fs.readdir(current.dir, { withFileTypes: true });
+    for (const entry of dirents) {
+      if (entry.name === ".DS_Store") continue;
+      if (current.rel === "" && entry.name === SKILL_SIDECAR_FILE) continue;
+      const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+      const full = path.join(current.dir, entry.name);
+      if (entry.isDirectory()) {
+        pending.push({ dir: full, rel });
+      } else if (entry.isSymbolicLink()) {
+        entries.push({
+          path: rel,
+          kind: "symlink",
+          data: Buffer.from(await fs.readlink(full), "utf8"),
+        });
+      } else if (entry.isFile()) {
+        entries.push({ path: rel, kind: "file", data: await fs.readFile(full) });
+      }
+    }
+  }
+
+  entries.sort((a, b) => compareBundlePaths(a.path, b.path));
+  const hash = createHash("sha256");
+  hash.update("plexus-skill-bundle:v1\n");
+  for (const entry of entries) {
+    hash.update(`${entry.kind}\0${entry.path}\0${entry.data.length}\0`);
+    hash.update(entry.data);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
 }
 
 export async function writeSkill(skill: SkillDef): Promise<void> {
@@ -152,7 +293,14 @@ export async function writeSkill(skill: SkillDef): Promise<void> {
   const dir = path.join(root, skill.id);
   await ensureDir(dir);
   await fs.writeFile(path.join(dir, "SKILL.md"), serializeSkillMarkdown(skill), "utf8");
-  await writeSkillSidecar(skill);
+  // Preserve existing provenance unless the caller explicitly supplies new
+  // metadata, so sidecar rewrites (toggles, imports, share-all) keep it.
+  const existing = await readSkillSidecar(skill.layer, skill.id);
+  const source = skill.source ?? existing?.source;
+  await writeSkillSidecar(skill.layer, skill.id, {
+    enabledAgents: skill.enabledAgents,
+    ...(source ? { source } : {}),
+  });
 }
 
 export async function writeSkillBundle(skill: SkillDef, sourceDir?: string): Promise<void> {
@@ -173,7 +321,11 @@ async function copySkillResources(sourceDir: string, destDir: string): Promise<v
 
     const entries = await fs.readdir(sourceDir, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === "SKILL.md" || entry.name === ".DS_Store" || entry.name === SIDECAR_FILE)
+      if (
+        entry.name === "SKILL.md" ||
+        entry.name === ".DS_Store" ||
+        entry.name === SKILL_SIDECAR_FILE
+      )
         continue;
       await fs.cp(path.join(sourceDir, entry.name), path.join(destDir, entry.name), {
         recursive: true,
