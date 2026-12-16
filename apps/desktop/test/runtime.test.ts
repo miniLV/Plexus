@@ -73,6 +73,22 @@ describe("resolveDesktopLaunchConfig", () => {
       nodeBin: undefined,
     });
   });
+
+  it("ignores dev mode in packaged builds, which only ship production output", () => {
+    expect(
+      resolveDesktopLaunchConfig(["electron", ".", "--dev"], {}, { isPackaged: true }),
+    ).toEqual({ preferredPort: DEFAULT_PORT, mode: "auto", nodeBin: undefined });
+    expect(
+      resolveDesktopLaunchConfig(
+        ["electron", "."],
+        { PLEXUS_DESKTOP_MODE: "dev" },
+        { isPackaged: true },
+      ).mode,
+    ).toBe("auto");
+    expect(
+      resolveDesktopLaunchConfig(["electron", ".", "--dev"], {}, { isPackaged: false }).mode,
+    ).toBe("dev");
+  });
 });
 
 describe("resolveDesktopUserDataDir", () => {
@@ -110,6 +126,62 @@ describe("resolveCliEntry", () => {
         },
       }),
     ).toThrow(/PLEXUS_CLI_BIN|build:cli|plexus-agent-config/);
+  });
+});
+
+describe("resolveCliEntry in packaged builds", () => {
+  const resourcesPath = "/Applications/Plexus.app/Contents/Resources";
+  const bundledCli = path.join(resourcesPath, "plexus", "dist", "bin.js");
+
+  it("uses the bundled CLI under resources/plexus instead of node_modules", () => {
+    const resolvePackage = vi.fn(() => {
+      throw new Error("should not resolve the workspace package in a packaged build");
+    });
+    expect(
+      resolveCliEntry({
+        env: {},
+        isPackaged: true,
+        resourcesPath,
+        resolvePackage,
+        exists: (candidate) => candidate === bundledCli,
+      }),
+    ).toBe(bundledCli);
+    expect(resolvePackage).not.toHaveBeenCalled();
+  });
+
+  it("honors an explicit PLEXUS_CLI_BIN override in packaged builds too", () => {
+    expect(
+      resolveCliEntry({
+        env: { PLEXUS_CLI_BIN: "/opt/plexus/bin.js" },
+        isPackaged: true,
+        resourcesPath,
+        exists: () => false,
+      }),
+    ).toBe("/opt/plexus/bin.js");
+  });
+
+  it("throws an actionable error when the bundled CLI is missing", () => {
+    expect(() =>
+      resolveCliEntry({
+        env: {},
+        isPackaged: true,
+        resourcesPath,
+        exists: () => false,
+      }),
+    ).toThrow(/bundled Plexus CLI[\s\S]*plexus[/\\]dist[/\\]bin\.js/);
+  });
+
+  it("keeps resolving the workspace package outside packaged builds", () => {
+    const resolvePackage = vi.fn(() => "/repo/packages/cli/dist/bin.js");
+    expect(
+      resolveCliEntry({
+        env: {},
+        isPackaged: false,
+        resourcesPath,
+        resolvePackage,
+        exists: () => false,
+      }),
+    ).toBe("/repo/packages/cli/dist/bin.js");
   });
 });
 

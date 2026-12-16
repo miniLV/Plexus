@@ -86,14 +86,18 @@ Plexus/
 │   │   ├── src/
 │   │   │   ├── main.ts            # app lifecycle, window, tray, single-instance lock
 │   │   │   ├── server.ts          # reuse/start/stop the existing dashboard server
-│   │   │   ├── runtime.ts         # ports, launch mode, CLI entry, child env
+│   │   │   ├── runtime.ts         # ports, launch mode, CLI entry, child env, packaged paths
+│   │   │   ├── packaging.ts       # signing plan + electron-builder config builder
+│   │   │   ├── staging.ts         # self-contained runtime staging (CLI + web + deps)
 │   │   │   ├── tray.ts            # tray routes + menu template
 │   │   │   ├── navigation.ts      # same-origin / external-link policy
 │   │   │   ├── assets.ts          # tray / app icon resolution
 │   │   │   └── loading-page.ts    # startup placeholder page
-│   │   ├── test/                  # vitest tests for the shell modules
+│   │   ├── test/                  # vitest tests for the shell + packaging modules
 │   │   ├── assets/                # trayTemplate.png, tray.png, icon.png
+│   │   ├── build/                 # icon.icns, icon.ico, icons/*.png (electron-builder)
 │   │   ├── scripts/launch.mjs     # local Electron launcher (strips ELECTRON_RUN_AS_NODE)
+│   │   ├── scripts/package.mjs    # build + stage runtime + electron-builder wrapper
 │   │   └── package.json
 │   └── web/                       # Next.js App Router dashboard
 │       ├── app/
@@ -164,9 +168,11 @@ Plexus/
 │       ├── test/                  # vitest tests for the start bootstrap
 │       └── package.json
 ├── docs/refactor/                 # PRD, design, architecture, mockups
+├── docs/desktop-release.md        # desktop build/signing/release + smoke checklist
 ├── examples/team-config-template/
 └── scripts/
     ├── bump.mjs                   # synchronized patch bump
+    ├── version-files.mjs          # shared versioned manifests + internal pins
     ├── release-commit.mjs
     └── ship.mjs                   # verify + bump + commit + tag + push
 ```
@@ -180,6 +186,9 @@ Plexus/
 - `apps/desktop` is a private Electron workspace. It depends on `plexus-agent-config`
   (the CLI) with an exact version pin and reuses the existing dashboard server and
   store/API surface; do not add a second store or duplicate sync/API logic there.
+  Packaged builds stage the built CLI + web assets under
+  `<resources>/plexus` (see section 7); `apps/desktop/.packaging/` and
+  `apps/desktop/release/` are gitignored build outputs.
 - `packages/core` must stay free of React, Next.js, DOM, or browser-only APIs.
 - `packages/cli` must stay independent of `apps/desktop`.
 - Prefer small, surgical changes. Do not refactor adjacent code unless the
@@ -953,8 +962,12 @@ Plexus-owned root, at `~/.config/plexus/desktop/`.
   fallback while Next dev compiles), picks a free port, spawns the existing CLI
   server, waits for the dashboard marker, and terminates the whole process tree
   on quit.
-- `src/runtime.ts`: preferred port, launch mode, CLI entry resolution, child
-  launch env.
+- `src/runtime.ts`: preferred port, launch mode, CLI entry resolution (workspace
+  package in dev, `<resources>/plexus/dist/bin.js` when packaged), child launch env.
+- `src/packaging.ts`: signing/notarization plan derived from env (conditional
+  secrets), electron-builder config, local Electron dist reuse check.
+- `src/staging.ts`: stages the self-contained CLI + Next.js dashboard runtime
+  (including production dependency closure) for `extraResources`.
 - `src/tray.ts`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
   menu template.
 - `src/navigation.ts`: same-origin navigation is allowed; other http(s)/mailto
@@ -965,6 +978,10 @@ Plexus-owned root, at `~/.config/plexus/desktop/`.
   dashboard server starts/compiles.
 - `scripts/launch.mjs`: local launcher that strips an inherited
   `ELECTRON_RUN_AS_NODE` flag and builds the CLI on demand.
+- `scripts/package.mjs`: build → stage runtime → derive electron-builder config
+  → run electron-builder (`--publish never`), writing `apps/desktop/release/`.
+- `build/`: packaged app icons (`icon.icns`, `icon.ico`, `icons/*.png`), derived
+  from `assets/icon.png`.
 
 ### Behavior
 
@@ -976,8 +993,10 @@ Plexus-owned root, at `~/.config/plexus/desktop/`.
   occupied, an OS-assigned port is used. Concurrent `ensure()` calls share one
   startup promise, and `app.requestSingleInstanceLock()` focuses the existing
   app instead of starting a second instance/server.
-- **Dev mode:** `--dev` / `PLEXUS_DESKTOP_MODE=dev` forces `next dev`; otherwise
-  an existing `.next/` production build is preferred, matching the CLI.
+- **Dev mode:** `--dev` / `PLEXUS_DESKTOP_MODE=dev` forces `next dev` in
+  development builds; otherwise an existing `.next/` production build is
+  preferred, matching the CLI. Packaged builds only ship production output and
+  ignore dev mode.
 - **Tray / menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
   `MCP Servers`, and `Quit Plexus`. Route entries navigate the main window to
   the matching dashboard route. The icon is a template image on macOS and a
@@ -992,16 +1011,72 @@ Plexus-owned root, at `~/.config/plexus/desktop/`.
   output in an error dialog and exits. Closing the loading window during startup
   does not stop the server or quit the app.
 
+### Packaging and release
+
+Packaged builds are self-contained: end users need no system Node.
+
+- `electron-builder` puts the compiled shell (`dist/**`, `package.json`) in
+  `app.asar`; `assets/` goes to `<resources>/assets`.
+- `src/staging.ts` stages the built CLI + web dashboard + workspace packages +
+  CLI production dependency closure into `apps/desktop/.packaging/resources/plexus`,
+  copied to `<resources>/plexus`. The workspace packages are staged under
+  `node_modules` (`plexus-agent-config-core`, `plexus-agent-config-web`) so the
+  CLI's normal web lookup and bare imports work without rewriting compiled
+  imports.
+- **Gotcha:** electron-builder's file copier skips a root-level `node_modules`,
+  so the staged runtime lives under `.packaging/resources/plexus` and
+  `extraResources` copies `{ from: ".packaging/resources", to: "." }` into
+  Electron's resources root — never point `extraResources` at a directory with
+  root `node_modules`.
+- Staging prunes `.next/cache`, `.d.ts`, `.map`, `.tsbuildinfo`, and optional
+  `@next/swc-*` binaries (production `next start` does not load SWC; the
+  runtime is ~160 MB instead of ~430 MB).
+- At runtime, `src/runtime.ts` locates `<resources>/plexus/dist/bin.js` when
+  `app.isPackaged` and spawns it with Electron-as-Node
+  (`ELECTRON_RUN_AS_NODE=1`); the packaged app never uses a system `node`.
+- `src/packaging.ts` builds the electron-builder config from the environment.
+  Signing is conditional: no secrets → ad-hoc macOS signing
+  (`identity: "-"`) / unsigned Windows artifacts; `CSC_LINK`/`CSC_NAME` →
+  Developer ID signing; complete Apple credentials + macOS signing → notarize;
+  `WIN_CSC_LINK` → Windows signing. Partial Apple credentials or notarization
+  credentials without signing fail the build. `CSC_IDENTITY_AUTO_DISCOVERY=false`
+  opts out to a fully unsigned macOS bundle.
+- Icons: `apps/desktop/build/{icon.icns,icon.ico,icons/*.png}` are committed and
+  picked up by electron-builder defaults.
+- `scripts/package.mjs` writes a generated config to
+  `apps/desktop/.packaging/electron-builder.json` and always runs with
+  `--publish never`; artifacts land in `apps/desktop/release/`. It reuses the
+  Electron installed by `npm ci` when the target platform/arch/version matches
+  the host; otherwise electron-builder downloads the matching Electron.
+- `.github/workflows/release-desktop.yml` builds macOS arm64/x64, Windows x64
+  (NSIS), and Linux x64 (AppImage + deb) on tags/dispatch and uploads them to the
+  GitHub Release. Signing secrets are mapped per platform; empty secrets keep
+  the builds unsigned. `release.yml` still creates the GitHub Release.
+- `scripts/version-files.mjs` is the single source of truth for versioned
+  manifests and internal pins; `bump.mjs`, `release-commit.mjs`, and
+  `release-npm.mjs` all use it (desktop included).
+- Full build/signing/smoke documentation: `docs/desktop-release.md`.
+- Verified locally on macOS arm64 (ad-hoc, no secrets): `--dir`/zip packaging,
+  app launch, bundled CLI without system Node, routes, `SIGTERM` cleanup. DMG
+  was blocked by the sandbox (`hdiutil` EPERM). Windows NSIS and Linux
+  AppImage/deb were cross-built on macOS only as config smokes (not shippable
+  or launched); native CI runners build all platform artifacts.
+
 ### Launch environment
 
 - `PLEXUS_PORT` / `--port <port>`: preferred dashboard port (default `7777`).
-- `PLEXUS_DESKTOP_MODE=dev` / `--dev`: force Next dev mode.
-- `PLEXUS_CLI_BIN`: override the CLI entry (default resolves the workspace
-  `plexus-agent-config` build).
+- `PLEXUS_DESKTOP_MODE=dev` / `--dev`: force Next dev mode (development builds).
+- `PLEXUS_CLI_BIN`: override the CLI entry (default: workspace
+  `plexus-agent-config` in dev, `<resources>/plexus/dist/bin.js` when packaged).
 - `PLEXUS_WEB_DIR`: passed through to the CLI web-dir lookup.
 - `PLEXUS_NODE_BIN`: run the CLI/Next server with a specific Node binary;
   otherwise the desktop uses Electron's Node runtime
   (`ELECTRON_RUN_AS_NODE=1`).
+- Release signing env: `CSC_LINK`, `CSC_NAME`, `CSC_KEY_PASSWORD`,
+  `CSC_IDENTITY_AUTO_DISCOVERY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
+  `APPLE_TEAM_ID`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`,
+  `APPLE_KEYCHAIN_PROFILE`, `APPLE_KEYCHAIN`, `WIN_CSC_LINK`,
+  `WIN_CSC_KEY_PASSWORD` (see `docs/desktop-release.md`).
 
 Commands from the repo root:
 
@@ -1009,14 +1084,17 @@ Commands from the repo root:
 npm run dev:desktop    # build desktop TS + launch Electron in dev mode
 npm run start:desktop  # build desktop TS + launch Electron (prefers .next)
 npm run build:desktop  # tsc for apps/desktop
-npm run test:desktop   # vitest for the shell modules
+npm run test:desktop   # vitest for the shell + packaging modules
+npm run dist:desktop   # build + stage + package (current platform/arch)
+npm run dist:desktop -- --mac --arm64           # e.g. macOS arm64 dmg + zip
+npm run dist:desktop -- --win --x64             # Windows NSIS
+npm run dist:desktop -- --linux --x64           # Linux AppImage + deb
+npm run dist:desktop -- --mac --arm64 --dir     # unpacked app for smoke tests
 ```
 
-Packaging, signing, `.icns`/`.ico` icons, electron-builder configuration, and
-release artifacts are intentionally out of scope for the shell (follow-up:
-issue #18). The tray menu and window lifecycle are smoke-tested on macOS;
-Windows and Linux share the same menu/lifecycle code path and icon assets but
-are not yet manually verified.
+The tray menu and window lifecycle are smoke-tested on macOS; Windows and
+Linux share the same menu/lifecycle code path and icon assets but are not yet
+manually verified.
 
 ---
 
@@ -1088,6 +1166,7 @@ npm run build        # build core + web + cli + desktop
 npm run build:core
 npm run build:cli
 npm run build:desktop
+npm run dist:desktop # build + stage runtime + package desktop app (current OS/arch)
 npm run typecheck
 npm run test
 npm run test:core
@@ -1119,6 +1198,25 @@ command wiring are tracked in issue #19.
 
 Do not run `ship` casually when the worktree contains user changes that should
 not be included.
+
+Version syncing lives in `scripts/version-files.mjs`: it lists the versioned
+manifests (including `apps/desktop/package.json`) and internal exact pins
+(`apps/web → core`, `apps/desktop → CLI`, `packages/cli → core` + `web`).
+`scripts/bump.mjs` updates manifests, pins, and both lockfile trees;
+`scripts/release-commit.mjs` commits the same file list; `scripts/release-npm.mjs`
+preflights versions and pins from it. `node scripts/bump.mjs --dry` prints the
+plan without writing.
+
+Desktop release steps (see `docs/desktop-release.md`):
+
+1. `npm run dist:desktop -- --<platform> --<arch>...` builds and packages the
+   current platform/arch into `apps/desktop/release/`.
+2. `.github/workflows/release-desktop.yml` runs on `vX.Y.Z` tags (and manual
+   dispatch) for macOS arm64/x64, Windows x64, and Linux x64, then uploads the
+   artifacts to the GitHub Release with `gh release upload`.
+3. Signing is optional: configure the secrets from `docs/desktop-release.md`
+   to enable Developer ID signing + notarization (macOS) and Authenticode
+   signing (Windows). Without them, builds are ad-hoc/unsigned and still pass.
 
 ---
 
@@ -1234,6 +1332,22 @@ stops the owned server and releases its port. When a Plexus server is already
 running on the preferred port, the shell should reuse it; quitting the desktop
 app must leave that external server running.
 
+For desktop packaging changes, also run the unit tests and an unsigned local
+package smoke:
+
+```bash
+npm run test:desktop
+npm run test:scripts
+# Sandbox/CI-safe cache dirs; use --dir or `--mac zip` where hdiutil is blocked.
+ELECTRON_BUILDER_CACHE=/tmp/plexus-electron-builder-cache \
+  npm run dist:desktop -- --mac --arm64 --dir
+# Verify the app is self-contained (minimal PATH, Electron-as-Node bundled CLI):
+#   <app>/Contents/MacOS/Plexus <app>/Contents/Resources/plexus/dist/bin.js help
+```
+
+The full per-OS tray/window/dashboard checklist and signing-secret setup live in
+`docs/desktop-release.md`.
+
 After sync-related changes, also verify no inline backup residue:
 
 ```bash
@@ -1308,16 +1422,20 @@ Current limitations:
 - Secrets are plaintext in the local store.
 - Packaged `npx plexus` distribution is not fully hardened.
 - Windows is unverified.
-- The desktop shell is a development shell: it spawns the workspace CLI and is
-  not yet a self-contained packaged app. Packaging, signing, `.icns`/`.ico`
-  icons, and bundled runtime are follow-up work (issue #18).
-- The desktop tray menu and window lifecycle are smoke-tested on macOS only;
-  Windows/Linux tray behavior is unverified.
+- No signing/notarization secrets are configured yet, so published desktop
+  artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
+  are added (partial Apple credentials fail the macOS job by design).
+- The tray menu and window lifecycle are smoke-tested on macOS (dev shell plus
+  packaged arm64 launch/quit cleanup); Windows/Linux packaged builds come from
+  the release workflow but are not manually verified yet.
 - The desktop shell has no compact menu bar panel, launch-at-login, or
   auto-update (explicitly out of scope for the shell).
-- `scripts/bump.mjs`, `scripts/release-commit.mjs`, and
-  `scripts/release-npm.mjs` do not yet include `apps/desktop/package.json` in
-  their workspace version lists; update them with the desktop release work.
+- The release workflows are still independent (`release.yml` creates the
+  GitHub Release, `release-desktop.yml` attaches desktop artifacts,
+  `publish-npm.yml` publishes npm): there is no cross-workflow test gate,
+  checksum manifest, or single release orchestrator yet (issue #20).
+- macOS DMG creation needs a host where `hdiutil` can create disk images; use
+  `--mac zip` or `--dir` in restricted sandboxes.
 
 Recently important fixes that must not regress:
 
@@ -1337,6 +1455,15 @@ Recently important fixes that must not regress:
   OS-specific app-support directory.
 - Closing the loading window during startup must not stop the dashboard server
   or quit the app.
+- Packaged builds resolve the bundled CLI from `<resources>/plexus/dist/bin.js`
+  and never require a system Node; the runtime must stay outside `app.asar` and
+  under a non-root `node_modules` inside the `extraResources` source directory.
+- Packaged builds always run production output (`--dev` is ignored when
+  packaged); CI/local builds without signing secrets must stay buildable
+  (ad-hoc macOS signing, unsigned Windows).
+- `scripts/version-files.mjs` must include every workspace manifest and
+  internal pin; `version-files.test.mjs` discovers workspaces from the root
+  `package.json` and fails when one is missing (this caught `apps/desktop`).
 
 ---
 
@@ -1375,10 +1502,17 @@ Recently important fixes that must not regress:
 | CLI skill update commands | `packages/cli/src/skills.ts` |
 | Desktop Electron entry / lifecycle | `apps/desktop/src/main.ts` |
 | Desktop server reuse/start/stop | `apps/desktop/src/server.ts` |
-| Desktop launch config / env | `apps/desktop/src/runtime.ts` |
+| Desktop launch config / env / packaged CLI paths | `apps/desktop/src/runtime.ts` |
+| Desktop signing plan + electron-builder config | `apps/desktop/src/packaging.ts` |
+| Desktop runtime staging (CLI + web + deps) | `apps/desktop/src/staging.ts` |
+| Desktop package script | `apps/desktop/scripts/package.mjs` |
 | Desktop tray routes and menu | `apps/desktop/src/tray.ts` |
 | Desktop navigation / external-link policy | `apps/desktop/src/navigation.ts` |
 | Desktop tray/app icons | `apps/desktop/assets/` |
+| Packaged app icons (icns/ico/png set) | `apps/desktop/build/` |
+| Desktop release workflow | `.github/workflows/release-desktop.yml` |
+| Desktop build/signing/release docs + smoke checklist | `docs/desktop-release.md` |
+| Versioned manifests + internal pins | `scripts/version-files.mjs` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |
 | Dashboard | `apps/web/app/page.tsx` |
 | Skills market UI | `apps/web/components/skills-market.tsx` |

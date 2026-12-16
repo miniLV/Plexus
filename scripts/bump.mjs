@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * scripts/bump.mjs — synchronous version bump for the Plexus monorepo.
+ * scripts/bump.mjs — synchronized version bump for the Plexus monorepo.
  *
- * Per CLAUDE.md: every workspace package.json carries the same version and
- * `apps/web` declares `plexus-agent-config-core@<same>`, and `packages/cli`
- * declares internal workspace packages as dev dependencies for bundling.
+ * Every manifest listed in `scripts/version-files.mjs` carries the same
+ * version and every internal workspace dependency stays pinned to it.
  *
  * Usage:
- *   node scripts/bump.mjs              # auto-increment patch (0.0.3 → 0.0.4)
+ *   node scripts/bump.mjs              # auto-increment patch (0.0.19 → 0.0.20)
  *   node scripts/bump.mjs 0.1.0        # explicit version
  *   node scripts/bump.mjs --dry        # print plan, don't write
  *
  * Updates the version field in:
  *   - package.json
  *   - apps/web/package.json
+ *   - apps/desktop/package.json
  *   - packages/core/package.json
  *   - packages/cli/package.json
  *   - package-lock.json
@@ -24,39 +24,30 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  INTERNAL_PINS,
+  LOCKFILE,
+  ROOT_MANIFEST,
+  VERSIONED_MANIFESTS,
+  WORKSPACE_MANIFESTS,
+  findInternalPinMismatches,
+  findVersionDrift,
+  readManifest,
+} from "./version-files.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const PACKAGES = [
-  { path: "package.json", isRoot: true },
-  { path: "apps/web/package.json" },
-  { path: "packages/core/package.json" },
-  { path: "packages/cli/package.json" },
-];
-
-const LOCKFILE = "package-lock.json";
-const CORE_PACKAGE = "plexus-agent-config-core";
-const WEB_PACKAGE = "plexus-agent-config-web";
-
-// Workspaces that depend on plexus-agent-config-core and must stay pinned.
-const CORE_DEPENDENTS = ["apps/web/package.json", "packages/cli/package.json"];
-const WEB_DEPENDENTS = ["packages/cli/package.json"];
-
-function readPkgText(rel) {
-  return readFileSync(resolve(ROOT, rel), "utf8");
+function readPkgText(root, rel) {
+  return readFileSync(resolve(root, rel), "utf8");
 }
 
-function readPkg(rel) {
-  return JSON.parse(readPkgText(rel));
+function writePkgText(root, rel, text) {
+  writeFileSync(resolve(root, rel), text, "utf8");
 }
 
-function writePkgText(rel, text) {
-  writeFileSync(resolve(ROOT, rel), text, "utf8");
-}
-
-function writeJson(rel, value) {
-  writeFileSync(resolve(ROOT, rel), `${JSON.stringify(value, null, 2)}\n`, "utf8");
+function writeJson(root, rel, value) {
+  writeFileSync(resolve(root, rel), `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
 /**
@@ -71,19 +62,14 @@ function replaceVersionField(text, next) {
 }
 
 /**
- * Replace `"plexus-agent-config-core": "X.Y.Z"` inside a dependencies block. Workspace
- * pins are always exact, so a pinned-semver match is unambiguous.
+ * Replace an internal `"<package>": "X.Y.Z"` exact pin. Workspace pins are
+ * always exact semver, so the match is unambiguous.
  */
-function replaceCoreDep(text, next) {
-  const re = /"plexus-agent-config-core"\s*:\s*"\d+\.\d+\.\d+"/;
+function replacePinnedDependency(text, dependency, next) {
+  const escaped = dependency.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`"${escaped}"\\s*:\\s*"\\d+\\.\\d+\\.\\d+"`);
   if (!re.test(text)) return text;
-  return text.replace(re, `"${CORE_PACKAGE}": "${next}"`);
-}
-
-function replaceWebDep(text, next) {
-  const re = /"plexus-agent-config-web"\s*:\s*"\d+\.\d+\.\d+"/;
-  if (!re.test(text)) return text;
-  return text.replace(re, `"${WEB_PACKAGE}": "${next}"`);
+  return text.replace(re, `"${dependency}": "${next}"`);
 }
 
 function replaceIfCurrent(holder, key, current, next) {
@@ -96,100 +82,136 @@ function manifestToLockPackagePath(path) {
   return path.replace(/\/package\.json$/, "");
 }
 
-function bumpPackageLock(current, next) {
-  const lock = readPkg(LOCKFILE);
+function pinsForManifest(manifest) {
+  return INTERNAL_PINS.filter((pin) => pin.manifest === manifest);
+}
+
+function bumpPackageLock(root, current, next, packageNames) {
+  const lock = readManifest(root, LOCKFILE);
 
   replaceIfCurrent(lock, "version", current, next);
   replaceIfCurrent(lock.packages?.[""], "version", current, next);
 
-  for (const { path } of PACKAGES.filter((pkg) => !pkg.isRoot)) {
-    replaceIfCurrent(lock.packages?.[manifestToLockPackagePath(path)], "version", current, next);
+  for (const manifest of WORKSPACE_MANIFESTS) {
+    replaceIfCurrent(
+      lock.packages?.[manifestToLockPackagePath(manifest)],
+      "version",
+      current,
+      next,
+    );
   }
 
-  for (const path of CORE_DEPENDENTS) {
-    const lockPath = manifestToLockPackagePath(path);
-    replaceIfCurrent(lock.packages?.[lockPath]?.dependencies, CORE_PACKAGE, current, next);
-    replaceIfCurrent(lock.packages?.[lockPath]?.devDependencies, CORE_PACKAGE, current, next);
+  for (const pin of INTERNAL_PINS) {
+    const lockPath = manifestToLockPackagePath(pin.manifest);
+    replaceIfCurrent(lock.packages?.[lockPath]?.[pin.field], pin.dependency, current, next);
+
+    // The lockfile also carries a legacy `dependencies` tree keyed by package
+    // name, where workspace `requires` blocks hold the same exact pins.
+    const packageName = packageNames.get(pin.manifest);
+    if (packageName) {
+      replaceIfCurrent(lock.dependencies?.[packageName]?.requires, pin.dependency, current, next);
+    }
   }
 
-  for (const path of WEB_DEPENDENTS) {
-    const lockPath = manifestToLockPackagePath(path);
-    replaceIfCurrent(lock.packages?.[lockPath]?.devDependencies, WEB_PACKAGE, current, next);
-  }
-
-  replaceIfCurrent(lock.dependencies?.[WEB_PACKAGE]?.requires, CORE_PACKAGE, current, next);
-
-  writeJson(LOCKFILE, lock);
+  writeJson(root, LOCKFILE, lock);
 }
 
-function bumpPatch(v) {
-  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v);
-  if (!m) throw new Error(`Cannot patch-bump non-semver version: ${v}`);
-  return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
+export function bumpPatch(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!match) throw new Error(`Cannot patch-bump non-semver version: ${version}`);
+  return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
 }
 
-function isValidSemver(v) {
-  return /^\d+\.\d+\.\d+$/.test(v);
+export function isValidSemver(version) {
+  return /^\d+\.\d+\.\d+$/.test(version);
+}
+
+/**
+ * Bump every versioned manifest + internal pin + lockfile entry.
+ *
+ * Returns the resolved version plan so callers (and tests) can inspect it.
+ * Throws on version/pin drift instead of silently producing a mixed release.
+ */
+export function bumpVersions(options = {}) {
+  const root = options.root ?? ROOT;
+  const dry = options.dry ?? false;
+  const explicit = options.explicit;
+  const log = options.log ?? ((line) => console.log(line));
+
+  const rootPkg = readManifest(root, ROOT_MANIFEST);
+  const current = rootPkg.version;
+  if (!isValidSemver(current)) {
+    throw new Error(`root package.json has non-semver version: ${current}`);
+  }
+
+  const next = explicit ?? bumpPatch(current);
+  if (!isValidSemver(next)) {
+    throw new Error(`target version is not valid semver: ${next}`);
+  }
+
+  // Sanity: every workspace and internal pin must currently match the root.
+  const { drift } = findVersionDrift(root);
+  if (drift.length > 0) {
+    const first = drift[0];
+    throw new Error(
+      `version drift: ${first.manifest} is ${first.actual}, root is ${first.expected}. Fix manually first.`,
+    );
+  }
+  const pinMismatches = findInternalPinMismatches(root, current);
+  if (pinMismatches.length > 0) {
+    const details = pinMismatches
+      .map(
+        (pin) =>
+          `${pin.manifest} ${pin.field}["${pin.dependency}"] is ${pin.actual ?? "<missing>"}, expected ${current}`,
+      )
+      .join("; ");
+    throw new Error(`internal pin drift: ${details}. Fix manually first.`);
+  }
+
+  const packageNames = new Map();
+  for (const manifest of VERSIONED_MANIFESTS) {
+    packageNames.set(manifest, readManifest(root, manifest).name);
+  }
+
+  log(`[bump] ${current} → ${next}${dry ? " (dry run)" : ""}`);
+
+  if (dry) {
+    for (const manifest of VERSIONED_MANIFESTS) {
+      log(`  - ${manifest}: version → ${next}`);
+    }
+    for (const pin of INTERNAL_PINS) {
+      log(`  - ${pin.manifest}: ${pin.field}["${pin.dependency}"] → ${next}`);
+    }
+    log(`  - ${LOCKFILE}: workspace versions + internal pins → ${next}`);
+    return { current, next, dry: true };
+  }
+
+  for (const manifest of VERSIONED_MANIFESTS) {
+    let text = readPkgText(root, manifest);
+    text = replaceVersionField(text, next);
+    for (const pin of pinsForManifest(manifest)) {
+      text = replacePinnedDependency(text, pin.dependency, next);
+    }
+    writePkgText(root, manifest, text);
+  }
+  bumpPackageLock(root, current, next, packageNames);
+
+  log("[bump] done. Don't forget to commit + tag.");
+  return { current, next, dry: false };
 }
 
 function main() {
   const args = process.argv.slice(2);
   const dry = args.includes("--dry");
-  const explicit = args.find((a) => !a.startsWith("--"));
-
-  const rootPkg = readPkg("package.json");
-  const current = rootPkg.version;
-  if (!isValidSemver(current)) {
-    console.error(`[bump] root package.json has non-semver version: ${current}`);
+  const explicit = args.find((arg) => !arg.startsWith("--"));
+  try {
+    bumpVersions({ dry, explicit });
+  } catch (error) {
+    console.error(`[bump] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
-
-  const next = explicit ?? bumpPatch(current);
-  if (!isValidSemver(next)) {
-    console.error(`[bump] target version is not valid semver: ${next}`);
-    process.exit(1);
-  }
-
-  // Sanity: every workspace must currently equal root.
-  for (const { path } of PACKAGES) {
-    const pkg = readPkg(path);
-    if (pkg.version !== current) {
-      console.error(
-        `[bump] version drift: ${path} is ${pkg.version}, root is ${current}. Fix manually first.`,
-      );
-      process.exit(1);
-    }
-  }
-
-  console.log(`[bump] ${current} → ${next}${dry ? " (dry run)" : ""}`);
-
-  if (dry) {
-    for (const { path } of PACKAGES) console.log(`  - ${path}: version → ${next}`);
-    console.log(`  - ${LOCKFILE}: workspace versions → ${next}`);
-    for (const path of CORE_DEPENDENTS) {
-      const field = path === "packages/cli/package.json" ? "devDependencies" : "dependencies";
-      console.log(`  - ${path}: ${field}["plexus-agent-config-core"] → ${next}`);
-    }
-    for (const path of WEB_DEPENDENTS) {
-      console.log(`  - ${path}: devDependencies["plexus-agent-config-web"] → ${next}`);
-    }
-    return;
-  }
-
-  for (const { path } of PACKAGES) {
-    let text = readPkgText(path);
-    text = replaceVersionField(text, next);
-    if (CORE_DEPENDENTS.includes(path)) {
-      text = replaceCoreDep(text, next);
-    }
-    if (WEB_DEPENDENTS.includes(path)) {
-      text = replaceWebDep(text, next);
-    }
-    writePkgText(path, text);
-  }
-  bumpPackageLock(current, next);
-
-  console.log("[bump] done. Don't forget to commit + tag.");
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

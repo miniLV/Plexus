@@ -21,16 +21,11 @@ import { execSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RELEASE_FILES } from "./version-files.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const VERSION_FILES = [
-  "package.json",
-  "package-lock.json",
-  "apps/web/package.json",
-  "packages/core/package.json",
-  "packages/cli/package.json",
-];
+const VERSION_FILES = RELEASE_FILES;
 
 const COAUTHOR_TRAILER =
   "Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.github.com>";
