@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import YAML from "yaml";
@@ -198,6 +198,17 @@ export async function readSkillSidecar(
   return sidecar;
 }
 
+function sidecarPayload(sidecar: SkillSidecar): SkillSidecar {
+  const payload: SkillSidecar = {};
+  if (sidecar.enabledAgents) payload.enabledAgents = sidecar.enabledAgents;
+  if (sidecar.source) payload.source = normalizeSkillSource(sidecar.source);
+  return payload;
+}
+
+async function writeSidecarFile(filePath: string, sidecar: SkillSidecar): Promise<void> {
+  await fs.writeFile(filePath, JSON.stringify(sidecarPayload(sidecar), null, 2), "utf8");
+}
+
 /**
  * Write the per-skill `.plexus.json` sidecar. This replaces the whole sidecar;
  * callers changing only `enabledAgents` should go through `writeSkill` or
@@ -208,10 +219,7 @@ export async function writeSkillSidecar(
   id: string,
   sidecar: SkillSidecar,
 ): Promise<void> {
-  const payload: SkillSidecar = {};
-  if (sidecar.enabledAgents) payload.enabledAgents = sidecar.enabledAgents;
-  if (sidecar.source) payload.source = normalizeSkillSource(sidecar.source);
-  await fs.writeFile(sidecarPath(layer, id), JSON.stringify(payload, null, 2), "utf8");
+  await writeSidecarFile(sidecarPath(layer, id), sidecar);
 }
 
 /**
@@ -311,7 +319,11 @@ export async function writeSkillBundle(skill: SkillDef, sourceDir?: string): Pro
   await copySkillResources(sourceDir, destDir);
 }
 
-async function copySkillResources(sourceDir: string, destDir: string): Promise<void> {
+async function copySkillResources(
+  sourceDir: string,
+  destDir: string,
+  opts?: { strict?: boolean },
+): Promise<void> {
   try {
     const [sourceReal, destReal] = await Promise.all([
       fs.realpath(sourceDir).catch(() => path.resolve(sourceDir)),
@@ -332,8 +344,118 @@ async function copySkillResources(sourceDir: string, destDir: string): Promise<v
         force: true,
       });
     }
-  } catch {
+  } catch (err) {
     // A missing or unreadable native bundle should not block importing SKILL.md.
+    // Tracked updates stage a known-good upstream tree, so they fail closed.
+    if (opts?.strict) throw err;
+  }
+}
+
+/** A staged replacement bundle, ready to be swapped into the canonical store. */
+export interface StagedSkillBundle {
+  /** Staging directory (same filesystem as the canonical store). */
+  dir: string;
+  /** Fingerprint of the staged canonical bundle. */
+  fingerprint: string;
+  /** Complete source metadata with the new fingerprint applied. */
+  source: SkillSourceMetadata;
+}
+
+function skillStagingRoot(): string {
+  // Staging under the Plexus-owned root keeps atomic directory renames on the
+  // same filesystem as the canonical store.
+  return path.join(PLEXUS_PATHS.root, ".cache", "skill-staging");
+}
+
+/**
+ * Build a complete replacement skill bundle in a staging directory: serialized
+ * `SKILL.md`, sibling resources from `sourceDir`, and an updated `.plexus.json`
+ * sidecar carrying `enabledAgents` and source metadata (with fingerprint).
+ *
+ * The existing canonical bundle is untouched; call `commitStagedSkillBundle` to
+ * swap the staging directory into place.
+ */
+export async function stageSkillBundle(
+  skill: SkillDef,
+  sourceDir: string,
+  source: Omit<SkillSourceMetadata, "fingerprint">,
+): Promise<StagedSkillBundle> {
+  await ensureStoreScaffolding();
+  const stagingRoot = skillStagingRoot();
+  await ensureDir(stagingRoot);
+  const dir = await fs.mkdtemp(path.join(stagingRoot, `${skill.id}-`));
+  try {
+    await fs.writeFile(path.join(dir, "SKILL.md"), serializeSkillMarkdown(skill), "utf8");
+    await copySkillResources(sourceDir, dir, { strict: true });
+    const fingerprint = await computeSkillBundleFingerprint(dir);
+    const completeSource: SkillSourceMetadata = { ...source, fingerprint };
+    await writeSidecarFile(path.join(dir, SKILL_SIDECAR_FILE), {
+      enabledAgents: skill.enabledAgents,
+      source: completeSource,
+    });
+    return { dir, fingerprint, source: completeSource };
+  } catch (err) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function moveDirectory(from: string, to: string): Promise<void> {
+  try {
+    await fs.rename(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+    await fs.cp(from, to, { recursive: true });
+    await fs.rm(from, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Atomically swap a staged bundle into `~/.config/plexus/<layer>/skills/<id>`.
+ *
+ * The previous canonical directory is moved aside (and removed after the swap),
+ * so stale files cannot survive and a failed swap restores the previous bundle.
+ */
+export async function commitStagedSkillBundle(
+  layer: ConfigLayer,
+  id: string,
+  stagedDir: string,
+): Promise<void> {
+  await ensureStoreScaffolding();
+  const target = path.join(skillsRoot(layer), id);
+  const stagingRoot = skillStagingRoot();
+  await ensureDir(stagingRoot);
+  const oldDir = path.join(stagingRoot, `old-${id}-${randomUUID()}`);
+
+  let hadOld = false;
+  try {
+    await fs.lstat(target);
+    hadOld = true;
+  } catch {
+    // No existing bundle at the target.
+  }
+
+  if (hadOld) {
+    try {
+      await moveDirectory(target, oldDir);
+    } catch (err) {
+      await fs.rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  try {
+    await moveDirectory(stagedDir, target);
+  } catch (err) {
+    if (hadOld) {
+      await moveDirectory(oldDir, target).catch(() => undefined);
+    }
+    await fs.rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
+
+  if (hadOld) {
+    await fs.rm(oldDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

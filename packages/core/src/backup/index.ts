@@ -64,25 +64,17 @@ function backupFileName(filePath: string): string {
   return `${parsed.name}.${hash}${parsed.ext || ".bak"}`;
 }
 
-function skillBackupName(agentId: AgentId, skillPath: string): string {
+function skillBackupName(label: string, skillPath: string): string {
   const parsed = path.parse(skillPath);
   const hash = crypto
     .createHash("sha256")
     .update(path.resolve(skillPath))
     .digest("hex")
     .slice(0, 8);
-  return `${agentId}-skill-${parsed.name}.${hash}`;
+  return `${label}-skill-${parsed.name}.${hash}`;
 }
 
-export async function snapshotAgentConfigs(opts?: {
-  reason?: string;
-}): Promise<BackupSnapshot> {
-  const { id, dir } = await createSnapshotDir();
-
-  if (opts?.reason) {
-    await fs.writeFile(path.join(dir, "_reason.txt"), opts.reason, "utf8").catch(() => {});
-  }
-
+async function collectAgentEntries(dir: string): Promise<BackupEntry[]> {
   const entries: BackupEntry[] = [];
   for (const agentId of ALL_AGENTS) {
     const caps = AGENT_PATHS[agentId];
@@ -135,16 +127,79 @@ export async function snapshotAgentConfigs(opts?: {
       }
     }
   }
+  return entries;
+}
 
+async function writeSnapshotManifest(
+  dir: string,
+  id: string,
+  entries: BackupEntry[],
+): Promise<void> {
   // Write a manifest so a human can interpret a backup dir without grepping.
   await fs.writeFile(
     path.join(dir, "manifest.json"),
     JSON.stringify({ id, createdAt: new Date().toISOString(), entries }, null, 2),
     "utf8",
   );
+}
 
+export async function snapshotAgentConfigs(opts?: {
+  reason?: string;
+}): Promise<BackupSnapshot> {
+  const { id, dir } = await createSnapshotDir();
+
+  if (opts?.reason) {
+    await fs.writeFile(path.join(dir, "_reason.txt"), opts.reason, "utf8").catch(() => {});
+  }
+
+  const entries = await collectAgentEntries(dir);
+  await writeSnapshotManifest(dir, id, entries);
   await pruneOldBackups(KEEP);
   return { dir, id, entries };
+}
+
+/**
+ * Snapshot everything a tracked-skill update is about to touch: every agent's
+ * native MCP config and skill bundles, plus the canonical skill bundle being
+ * replaced (which lives inside `~/.config/plexus/` and is therefore not part of
+ * `snapshotAgentConfigs`).
+ *
+ * Throws when the canonical bundle cannot be copied so callers never write
+ * after a failed backup.
+ */
+export async function snapshotSkillUpdate(opts: {
+  skillId: string;
+  skillDir: string;
+  reason?: string;
+}): Promise<BackupSnapshot> {
+  const { id, dir } = await createSnapshotDir();
+  const reason = opts.reason ?? `update skill ${opts.skillId}`;
+  await fs.writeFile(path.join(dir, "_reason.txt"), reason, "utf8").catch(() => {});
+
+  try {
+    const entries = await collectAgentEntries(dir);
+
+    const backupPath = path.join(dir, skillBackupName("personal", opts.skillDir));
+    const lst = await fs.lstat(opts.skillDir);
+    const wasSymlink = lst.isSymbolicLink();
+    const linkTarget = wasSymlink ? await fs.readlink(opts.skillDir) : undefined;
+    await fs.cp(opts.skillDir, backupPath, { recursive: true, dereference: true });
+    entries.push({
+      agent: null,
+      kind: "directory",
+      backupPath,
+      originalPath: opts.skillDir,
+      wasSymlink,
+      linkTarget,
+    });
+
+    await writeSnapshotManifest(dir, id, entries);
+    await pruneOldBackups(KEEP);
+    return { dir, id, entries };
+  } catch (err) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 async function listNativeSkillDirs(skillsDir: string): Promise<string[]> {

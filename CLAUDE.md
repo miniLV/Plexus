@@ -99,6 +99,7 @@ Plexus/
 │       │   └── api/               # thin route handlers around plexus-agent-config-core
 │       │       ├── market/route.ts
 │       │       ├── market/install/route.ts
+│       │       ├── skills/updates/route.ts  # skill update check/apply
 │       │       └── rules/route.ts
 │       ├── components/
 │       │   ├── agent-icon.tsx     # local brand icons + AgentName helper
@@ -135,7 +136,7 @@ Plexus/
 │   │   │   ├── spread/
 │   │   │   ├── backup/
 │   │   │   ├── team/
-│   │   │   ├── market/             # GitHub skills market: search + install with provenance
+│   │   │   ├── market/             # GitHub skills market: search, install + provenance, update checks
 │   │   │   ├── debug/
 │   │   │   └── index.ts
 │   │   ├── test/                  # vitest safety tests
@@ -285,8 +286,18 @@ toggles, imports) preserve existing `source` unless new metadata is supplied;
 skills without `source` (pre-existing, manual, team-layer) load and sync
 normally. Helpers live in `packages/core/src/store/skills.ts`
 (`readSkillSidecar`, `writeSkillSidecar`, `writeSkillSourceMetadata`,
-`computeSkillBundleFingerprint`). Upstream update checks and the update UI are
-not implemented yet.
+`computeSkillBundleFingerprint`, `stageSkillBundle`, `commitStagedSkillBundle`).
+Upstream update checks and the safe apply flow live in
+`packages/core/src/market/update.ts` (see 4.9). The dashboard UI for updates is
+tracked in issue #16.
+
+An update never overwrites local bundle edits unless `force` is passed. Apply
+resolves the recorded `source.path` (it does not rediscover the repo layout),
+downloads the resolved upstream commit, validates `SKILL.md`, swaps the whole
+canonical bundle (removing stale files) while preserving `enabledAgents`, writes
+the refreshed commit/fingerprint/installedAt to `.plexus.json`, snapshots the
+previous canonical bundle plus native agent files with `snapshotSkillUpdate()`,
+and fans out through `runSync()` — not `runShareAll()`.
 
 Codex-native slash-command skills carry `disable-model-invocation: true` in
 their frontmatter. OpenCode has no such field, so the OpenCode adapter projects
@@ -407,6 +418,10 @@ codex → claude-code → cursor → gemini-cli → qwen-code → factory-droid 
 If Plexus already has an item with the same ID, the Plexus version is the
 default winner. The preview should expose that as `preferredSource: "plexus"`;
 an agent preference must not overwrite an existing Plexus store item.
+
+Skill updates intentionally do not use `runShareAll()`: `applySkillUpdate()`
+fans the store out through `runSync()`, so native config is never imported or
+conflict-resolved during an update.
 
 ### 4.2 Import
 
@@ -563,6 +578,64 @@ available built-in agents. The status model reports installed/enabled state,
 target path, symlink target, and whether target contents match the canonical
 rules file.
 
+### 4.9 Skill Updates
+
+Core: `packages/core/src/market/update.ts`.
+
+Entry points:
+
+- `GET /api/skills/updates` (all personal skills) and
+  `GET /api/skills/updates?id=<id>` (one skill)
+- `POST /api/skills/updates` with `{ id, force? }` to update one skill, or
+  `{ all: true, force? }` to update every eligible skill
+- `plexus skills check [id] [--json]`
+- `plexus skills update <id> [--force]`
+- `plexus skills update --all [--force]`
+
+Core functions: `checkSkillUpdate(id)`, `checkSkillUpdates()`,
+`applySkillUpdate({ id, force })`, `applySkillUpdates({ force })`.
+
+Check model (one entry per personal skill, including untracked ones):
+
+```ts
+status: "up-to-date" | "update-available" | "modified" | "no-source" | "error";
+localModified: boolean; // current bundle fingerprint !== recorded fingerprint
+updateAvailable: boolean; // resolved upstream commit !== recorded commit
+```
+
+- A missing recorded `commit` (best-effort install) counts as update available
+  until the next update records one.
+- `modified` takes precedence over `update-available`; both flags stay truthful.
+- Deleted repos, missing refs, GitHub rate limits, and invalid recorded source
+  paths produce `status: "error"` with a visible `error` and `code`.
+
+Apply behavior:
+
+1. Untracked skills and unknown ids fail without writes; a locally modified
+   bundle is refused (`local-modified`) unless `force` is passed.
+2. Resolve the recorded repo/ref on GitHub and download the resolved commit.
+3. Read only the recorded `source.path` (never rediscover the repo layout);
+   a missing or invalid `SKILL.md` fails without touching the store or agents.
+4. Stage the new bundle (serialized `SKILL.md`, sibling resources, sidecar with
+   preserved `enabledAgents` and refreshed `commit`, `fingerprint`,
+   `installedAt`), snapshot the previous canonical bundle plus native agent
+   files with `snapshotSkillUpdate()`, then atomically swap the canonical
+   directory so stale files are removed.
+5. Fan out through `runSync()` (the store -> agents sync path) and return
+   per-agent `SyncResult[]`. `runShareAll()` / import are not used, so
+   native-only config is never imported during an update.
+6. Upstream, validation, staging, and backup failures leave the store and
+   native agents untouched. Sync failures after the store write are reported as
+   `sync-failed` with `updated: true` and the backup path.
+
+Out of scope: multi-skill repositories and updating skills with no tracked
+source. The dashboard UI is issue #16.
+
+`POST /api/skills/updates` status codes: `404` unknown skill, `409` local
+modifications without `force`, `422` invalid/missing source or `SKILL.md`,
+`502` upstream/rate-limit failure, `500` store or sync failure; `{ all: true }`
+returns `200` with per-skill `results` and `skipped` entries.
+
 ---
 
 ## 5. Backup And Safety Invariants
@@ -575,12 +648,18 @@ The backup module is load-bearing:
 
 ```ts
 snapshotAgentConfigs({ reason });
+snapshotSkillUpdate({ skillId, skillDir, reason });
 snapshotSingleFile(absPath, reason);
 listBackups();
 restoreSnapshot(id);
 quarantineCollision({ agent, sourcePath });
 cleanupLegacyResidue();
 ```
+
+`snapshotSkillUpdate()` snapshots native agent MCP files and skill bundles just
+like `snapshotAgentConfigs()`, plus the canonical skill bundle being replaced
+(manifest entry with `agent: null`). It throws when the canonical bundle cannot
+be copied so callers abort before writing.
 
 ### Backup Layout
 
@@ -592,7 +671,8 @@ cleanupLegacyResidue();
 │   ├── claude-code-mcp.json
 │   ├── cursor-mcp.json
 │   ├── codex-mcp.toml
-│   └── claude-code-skill-example.<hash>/
+│   ├── claude-code-skill-example.<hash>/
+│   └── personal-skill-example.<hash>/   # canonical bundle (skill updates)
 ├── _collisions/
 └── _legacy-residue/
 ```
@@ -616,6 +696,10 @@ cleanupLegacyResidue();
 6. **Instruction file edits snapshot first.** The agent file editor calls
    `snapshotSingleFile()` before saving `CLAUDE.md`, `AGENTS.md`, or other
    allowed text files.
+7. **Tracked skill updates snapshot first.** `applySkillUpdate()` calls
+   `snapshotSkillUpdate()` before replacing the canonical bundle, so the
+   previous canonical bundle and affected agent files are restorable from one
+   snapshot. Never publish a partial update after a failed backup.
 
 ### File Edit Route Safety
 
@@ -728,6 +812,9 @@ Current behavior mirrors MCP:
 - team rows are read-only in the UI
 - created skills generate `SKILL.md` frontmatter automatically
 
+Update status badges and one-click updates are not wired into this page yet
+(issue #16); the core, API, and CLI flow in 4.9 is available in the meantime.
+
 ### Market `/market`
 
 Component: `apps/web/components/skills-market.tsx`.
@@ -742,7 +829,9 @@ combine `topic:` qualifiers), caps the list at 150, and paginates it in memory
 `SKILL.md` in the tree, and rejects multi-skill collections with a clear
 message. Install also records source provenance and a bundle fingerprint in
 `.plexus.json` while leaving `SKILL.md` frontmatter untouched; the commit SHA
-is resolved best-effort. Update checks are a separate follow-up.
+is resolved best-effort. Update checks and safe updates are exposed through
+core, `/api/skills/updates`, and `plexus skills ...` (see 4.9); the dashboard
+Skills page UI is issue #16.
 
 ### Mirror `/mirror`
 
@@ -797,9 +886,17 @@ plexus detect
 plexus join <git-url>
 plexus pull
 plexus sync [--prefer <agent>]
+plexus skills check [id] [--json]
+plexus skills update <id> [--force]
+plexus skills update --all [--force]
 plexus status
 plexus help
 ```
+
+`plexus skills ...` lives in `packages/cli/src/skills.ts` (tested in
+`packages/cli/test/skills.test.ts`). `skills check` exits `1` only when a check
+fails (updates being available is still exit `0`); `skills update` exits `1`
+when refused or failing. `--json` prints the raw core result.
 
 `plexus` / `plexus start` locates `apps/web`, resolves the Next.js CLI from
 that directory, and runs it with the current Node binary:
@@ -1005,8 +1102,11 @@ Current limitations:
 - Team subscription can clone/pull/status, but PR proposal and conflict
   workflows are manual.
 - Custom agents are instruction-file registry records only.
-- Market-installed skills carry source metadata, but upstream update checks and
-  the update UI are not implemented yet.
+- Skill update checks and safe updates exist in core, CLI, and
+  `/api/skills/updates`, but the dashboard Skills page does not surface them
+  yet (issue #16).
+- Skill updates cover single-skill tracked repos through the recorded
+  `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
   wired yet.
 - Project-scoped MCP files are not managed.
@@ -1035,7 +1135,9 @@ Recently important fixes that must not regress:
 | Config YAML I/O | `packages/core/src/store/config.ts` |
 | MCP YAML I/O | `packages/core/src/store/mcp.ts` |
 | Skill frontmatter I/O | `packages/core/src/store/skills.ts` |
-| Skill sidecar, provenance, bundle fingerprint | `packages/core/src/store/skills.ts` |
+| Skill sidecar, provenance, bundle fingerprint, staging/swap | `packages/core/src/store/skills.ts` |
+| Skill update checks/apply | `packages/core/src/market/update.ts` |
+| Skill source download/commit helpers | `packages/core/src/market/source.ts` |
 | Rules text I/O | `packages/core/src/store/rules.ts` |
 | Team/personal merge | `packages/core/src/store/merge.ts` |
 | Custom agents lite store | `packages/core/src/store/custom-agents.ts` |
@@ -1050,11 +1152,12 @@ Recently important fixes that must not regress:
 | Effective MCP/skill tables and toggles | `packages/core/src/effective/index.ts` |
 | Import native config | `packages/core/src/import/from-agents.ts` |
 | Mirror/spread | `packages/core/src/spread/index.ts` |
-| Backups, restore, quarantine | `packages/core/src/backup/index.ts` |
+| Backups, restore, quarantine, skill-update snapshot | `packages/core/src/backup/index.ts` |
 | Team Git subscription | `packages/core/src/team/git.ts` |
-| Skills market search/install | `packages/core/src/market/` |
+| Skills market search/install/update | `packages/core/src/market/` |
 | Debug snapshot | `packages/core/src/debug/index.ts` |
 | CLI | `packages/cli/src/bin.ts` |
+| CLI skill update commands | `packages/cli/src/skills.ts` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |
 | Dashboard | `apps/web/app/page.tsx` |
 | Skills market UI | `apps/web/components/skills-market.tsx` |
@@ -1065,6 +1168,7 @@ Recently important fixes that must not regress:
 | Agent file edit API | `apps/web/app/api/agent/[id]/file/route.ts` |
 | Rules API | `apps/web/app/api/rules/route.ts` |
 | Rules UI | `apps/web/components/rules-panel.tsx` |
+| Skill updates API | `apps/web/app/api/skills/updates/route.ts` |
 | Refactor docs | `docs/refactor/` |
 
 ---
