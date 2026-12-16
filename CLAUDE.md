@@ -135,7 +135,7 @@ Plexus/
 │   │   │   ├── spread/
 │   │   │   ├── backup/
 │   │   │   ├── team/
-│   │   │   ├── market/             # GitHub skills market: search + one-click install
+│   │   │   ├── market/             # GitHub skills market: search + install with provenance
 │   │   │   ├── debug/
 │   │   │   └── index.ts
 │   │   ├── test/                  # vitest safety tests
@@ -264,8 +264,9 @@ Tests:
 Skills are directory-based and are treated as exclusive per skill ID.
 
 - Store format: `~/.config/plexus/<layer>/skills/<id>/SKILL.md` (agent-native
-  frontmatter only; per-skill `enabledAgents` lives in the sibling
-  `.plexus.json` sidecar so `SKILL.md` stays clean for strict agents like Codex)
+  frontmatter only; per-skill `enabledAgents` and optional market `source`
+  metadata live in the sibling `.plexus.json` sidecar so `SKILL.md` stays clean
+  for strict agents like Codex)
 - Claude Code target: `~/.claude/skills/<id>`
 - Cursor target: `~/.cursor/commands/<id>`
 - Codex target: `~/.codex/skills/<id>`
@@ -274,6 +275,18 @@ Skills are directory-based and are treated as exclusive per skill ID.
 - Factory Droid target: `~/.factory/skills/<id>`
 - DeepSeek Harness target: `~/.dsh/skills/<id>`
 - OpenCode target: `~/.config/opencode/skills/<id>`
+
+Market-installed skills record provenance in `.plexus.json`: `provider`
+(`github`), `repo` (`owner/repo`), `ref`, best-effort `commit`, the selected
+`SKILL.md` `path`, `installedAt`, and a deterministic `fingerprint` of the
+canonical bundle. The fingerprint hashes sorted relative file paths and bytes,
+excluding `.plexus.json` and `.DS_Store`. Sidecar rewrites (`writeSkill`,
+toggles, imports) preserve existing `source` unless new metadata is supplied;
+skills without `source` (pre-existing, manual, team-layer) load and sync
+normally. Helpers live in `packages/core/src/store/skills.ts`
+(`readSkillSidecar`, `writeSkillSidecar`, `writeSkillSourceMetadata`,
+`computeSkillBundleFingerprint`). Upstream update checks and the update UI are
+not implemented yet.
 
 Codex-native slash-command skills carry `disable-model-invocation: true` in
 their frontmatter. OpenCode has no such field, so the OpenCode adapter projects
@@ -727,7 +740,9 @@ parallel, dedupes, sorts the union by stars (GitHub's `OR` operator cannot
 combine `topic:` qualifiers), caps the list at 150, and paginates it in memory
 (30 per page, up to 5 pages). Install prefers a root `SKILL.md` or the only
 `SKILL.md` in the tree, and rejects multi-skill collections with a clear
-message.
+message. Install also records source provenance and a bundle fingerprint in
+`.plexus.json` while leaving `SKILL.md` frontmatter untouched; the commit SHA
+is resolved best-effort. Update checks are a separate follow-up.
 
 ### Mirror `/mirror`
 
@@ -990,6 +1005,8 @@ Current limitations:
 - Team subscription can clone/pull/status, but PR proposal and conflict
   workflows are manual.
 - Custom agents are instruction-file registry records only.
+- Market-installed skills carry source metadata, but upstream update checks and
+  the update UI are not implemented yet.
 - Rules apply covers built-in agents only; custom agent rules projection is not
   wired yet.
 - Project-scoped MCP files are not managed.
@@ -1018,6 +1035,7 @@ Recently important fixes that must not regress:
 | Config YAML I/O | `packages/core/src/store/config.ts` |
 | MCP YAML I/O | `packages/core/src/store/mcp.ts` |
 | Skill frontmatter I/O | `packages/core/src/store/skills.ts` |
+| Skill sidecar, provenance, bundle fingerprint | `packages/core/src/store/skills.ts` |
 | Rules text I/O | `packages/core/src/store/rules.ts` |
 | Team/personal merge | `packages/core/src/store/merge.ts` |
 | Custom agents lite store | `packages/core/src/store/custom-agents.ts` |

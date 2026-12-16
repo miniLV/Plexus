@@ -6,9 +6,15 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { ensureDir } from "../store/fs-utils.js";
 import { ALL_AGENTS } from "../store/paths.js";
-import { parseSkillMarkdown, writeSkillBundle } from "../store/skills.js";
+import {
+  computeSkillBundleFingerprint,
+  parseSkillMarkdown,
+  resolveSkillSourceDir,
+  writeSkillBundle,
+  writeSkillSourceMetadata,
+} from "../store/skills.js";
 import { runSync } from "../sync/index.js";
-import type { SkillDef } from "../types.js";
+import type { SkillDef, SkillSourceMetadata } from "../types.js";
 import { githubGet, githubToken } from "./github.js";
 
 const exec = promisify(execFile);
@@ -58,6 +64,29 @@ interface RepoMeta {
 
 async function fetchRepoMeta(owner: string, repo: string): Promise<RepoMeta> {
   return githubGet<RepoMeta>(`/repos/${owner}/${repo}`);
+}
+
+interface CommitMeta {
+  sha?: unknown;
+}
+
+/**
+ * Resolve the commit SHA for a ref. Best-effort: when the API is unavailable
+ * or rate-limited, the install still proceeds and records `ref` instead.
+ */
+async function resolveCommitSha(
+  owner: string,
+  repo: string,
+  ref: string,
+): Promise<string | undefined> {
+  try {
+    const commit = await githubGet<CommitMeta>(
+      `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`,
+    );
+    return firstLine(commit.sha);
+  } catch {
+    return undefined;
+  }
 }
 
 async function downloadTarball(owner: string, repo: string, branch: string, dest: string) {
@@ -132,7 +161,11 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
   try {
     await ensureDir(extractDir);
     await downloadTarball(owner, repo, meta.default_branch, tarball);
+    // Resolve the commit alongside extraction (after the download, so a commit
+    // API hiccup never blocks the tarball). Best-effort; `ref` is still stored.
+    const commitPromise = resolveCommitSha(owner, repo, meta.default_branch);
     await exec("tar", ["-xzf", tarball, "-C", extractDir, "--strip-components=1"]);
+    const commit = await commitPromise;
 
     const skillFiles = await findSkillFiles(extractDir);
     if (skillFiles.length === 0) {
@@ -168,6 +201,21 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
 
     // writeSkillBundle copies SKILL.md plus sibling resources into the store.
     await writeSkillBundle(skill, path.dirname(chosen));
+
+    // Record provenance after the canonical bundle is in place so the
+    // fingerprint covers exactly what the store holds.
+    const relativeSkillPath = path.relative(extractDir, chosen).split(path.sep).join("/");
+    const fingerprint = await computeSkillBundleFingerprint(resolveSkillSourceDir("personal", id));
+    const source: SkillSourceMetadata = {
+      provider: "github",
+      repo: meta.full_name || `${owner}/${repo}`,
+      ref: meta.default_branch,
+      ...(commit ? { commit } : {}),
+      path: relativeSkillPath,
+      installedAt: new Date().toISOString(),
+      fingerprint,
+    };
+    await writeSkillSourceMetadata("personal", id, source);
 
     const backup = await runSync()
       .then((r) => r.backup)
