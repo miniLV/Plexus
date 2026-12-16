@@ -50,3 +50,17 @@ export function buildTrayMenuTemplate(
   );
   return items;
 }
+
+/**
+ * Create the native tray icon, degrading to `null` when the host cannot create
+ * one (for example headless Linux/CI without a tray or AppIndicator host).
+ * The window and dashboard must still start; the tray is best-effort.
+ */
+export function createTraySafely<T>(factory: () => T, onError: (error: unknown) => void): T | null {
+  try {
+    return factory();
+  } catch (error) {
+    onError(error);
+    return null;
+  }
+}

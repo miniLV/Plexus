@@ -1,0 +1,5 @@
+{
+  "name": "plexus-e2e",
+  "private": true,
+  "type": "module"
+}

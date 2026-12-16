@@ -170,6 +170,12 @@ function printUpdateResult(io: SkillsCommandIO, result: ApplySkillUpdateResult):
     return;
   }
   io.log(`  ${kleur.red("✗")} ${result.id}: ${result.error ?? "update failed"}`);
+  // A post-write sync failure still replaced the canonical bundle; report the
+  // backup and per-agent outcome so the caller can see what changed and retry.
+  if (result.updated) {
+    if (result.backup) io.log(`    backup: ${result.backup}`);
+    printAgentResults(io, result);
+  }
   if (result.code === "local-modified") {
     io.log(`    ${kleur.yellow("hint")} Re-run with --force to overwrite local changes.`);
   }
@@ -183,6 +189,10 @@ function printUpdateAll(io: SkillsCommandIO, result: ApplySkillUpdatesResult): v
       io.log(`  ${kleur.green("✓")} ${entry.id} is already up to date`);
     } else {
       io.log(`  ${kleur.red("✗")} ${entry.id}: ${entry.error ?? "update failed"}`);
+      if (entry.updated) {
+        if (entry.backup) io.log(`    backup: ${entry.backup}`);
+        printAgentResults(io, entry);
+      }
       if (entry.code === "local-modified") {
         io.log(`    ${kleur.yellow("hint")} Re-run with --force to overwrite local changes.`);
       }

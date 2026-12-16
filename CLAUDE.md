@@ -81,6 +81,7 @@ Plexus/
 ├── README.md
 ├── CLAUDE.md                      # this file
 ├── AGENTS.md                      # agent-facing instructions if present
+├── playwright.config.ts           # Playwright projects: web (Chromium) + desktop (Electron)
 ├── apps/
 │   ├── desktop/                   # Electron shell; reuses the web dashboard + CLI server
 │   │   ├── src/
@@ -141,7 +142,8 @@ Plexus/
 │       ├── lib/agent-metadata.ts  # shared display names / short labels
 │       ├── lib/skill-updates.ts   # pure update view-model for /skills
 │       ├── lib/version.ts
-│       ├── test/skill-updates.test.ts  # vitest unit tests for the view-model
+│       ├── test/skill-updates.test.ts      # vitest unit tests for the view-model
+│       ├── test/skills-updates-route.test.ts  # vitest API-route status/validation tests
 │       ├── vitest.config.ts
 │       └── package.json
 ├── packages/
@@ -165,8 +167,13 @@ Plexus/
 │   └── cli/
 │       ├── src/bin.ts             # `plexus` command
 │       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port/mode/host parsing, next spawn
-│       ├── test/                  # vitest tests for the start bootstrap
+│       ├── test/                  # vitest tests for start bootstrap + skills commands
 │       └── package.json
+├── e2e/                           # Playwright browser + Electron smoke tests (not in `verify`)
+│   ├── package.json               # nested ESM marker for Playwright test files
+│   ├── support/                   # build guard, isolated HOME, port/process cleanup, Next/Electron harnesses
+│   ├── web/skills-update.spec.ts  # browser-level Skills update flow (mocked /api/skills/updates)
+│   └── desktop/electron-smoke.spec.ts  # Electron launch/routes/hide-to-tray/quit smoke
 ├── docs/refactor/                 # PRD, design, architecture, mockups
 ├── docs/desktop-release.md        # desktop build/signing/release + smoke checklist
 ├── examples/team-config-template/
@@ -682,6 +689,12 @@ Apply behavior:
 6. Upstream, validation, staging, and backup failures leave the store and
    native agents untouched. Sync failures after the store write are reported as
    `sync-failed` with `updated: true` and the backup path.
+7. A successful update records **two** snapshots by design: the explicit
+   `snapshotSkillUpdate()` snapshot (returned as `backup`; previous canonical
+   bundle with `agent: null` plus native agent files) is taken before the swap,
+   then `runSync()` takes its own regular snapshot of native configs. Both are
+   kept for now; tests assert the pre-update snapshot contents and the presence
+   of the sync snapshot rather than exact global counts.
 
 Out of scope: multi-skill repositories and updating skills with no tracked
 source.
@@ -689,7 +702,12 @@ source.
 `POST /api/skills/updates` status codes: `404` unknown skill, `409` local
 modifications without `force`, `422` invalid/missing source or `SKILL.md`,
 `502` upstream/rate-limit failure, `500` store or sync failure; `{ all: true }`
-returns `200` with per-skill `results` and `skipped` entries.
+returns `200` with per-skill `results` and `skipped` entries. Malformed or
+non-object JSON bodies return `400` before any core call.
+
+`plexus skills update` prints the `backup` path and per-agent results for
+`sync-failed` outcomes (`updated: true`), so a partial update reports what
+changed and where to restore from. `--json` always prints the raw core result.
 
 ---
 
@@ -754,7 +772,10 @@ be copied so callers abort before writing.
 7. **Tracked skill updates snapshot first.** `applySkillUpdate()` calls
    `snapshotSkillUpdate()` before replacing the canonical bundle, so the
    previous canonical bundle and affected agent files are restorable from one
-   snapshot. Never publish a partial update after a failed backup.
+   snapshot. Never publish a partial update after a failed backup. A successful
+   update also lets `runSync()` take its regular native-config snapshot after
+   the canonical swap; the pre-update snapshot returned as `backup` is the
+   recovery point for the previous canonical bundle.
 
 ### File Edit Route Safety
 
@@ -884,10 +905,14 @@ Current behavior mirrors MCP, plus the market update workflow:
 
 The pure merge/planning/result-parsing logic lives in
 `apps/web/lib/skill-updates.ts` and is covered by
-`apps/web/test/skill-updates.test.ts` (`npm run test -w
-plexus-agent-config-web`). It includes the safety rule that team/native rows
-and personal skills without a check result or recorded source are treated as
-untracked and never offer an update.
+`apps/web/test/skill-updates.test.ts` (`npm run test:web`). The update API's
+status mapping and validation are covered by
+`apps/web/test/skills-updates-route.test.ts`. The browser flow is covered by
+`e2e/web/skills-update.spec.ts` (Playwright + real Next server + temp HOME; only
+`/api/skills/updates` is intercepted, so no live GitHub). The view-model tests
+include the safety rule that team/native rows and personal skills without a
+check result or recorded source are treated as untracked and never offer an
+update.
 
 ### Market `/market`
 
@@ -1000,7 +1025,10 @@ Plexus-owned root, at `~/.config/plexus/desktop/`.
 - **Tray / menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
   `MCP Servers`, and `Quit Plexus`. Route entries navigate the main window to
   the matching dashboard route. The icon is a template image on macOS and a
-  color icon on Windows/Linux.
+  color icon on Windows/Linux. Tray creation is best-effort via
+  `createTraySafely()`: on a headless/CI host without a tray or AppIndicator,
+  startup logs the failure and continues without a tray icon; the window,
+  routes, hide-on-close, and quit cleanup still work.
 - **Window lifecycle:** closing the window hides it rather than quitting, so
   the app stays available from the tray on every platform. `Quit Plexus` or
   Cmd+Q runs `before-quit` cleanup: the owned server is stopped (a reused
@@ -1092,9 +1120,14 @@ npm run dist:desktop -- --linux --x64           # Linux AppImage + deb
 npm run dist:desktop -- --mac --arm64 --dir     # unpacked app for smoke tests
 ```
 
-The tray menu and window lifecycle are smoke-tested on macOS; Windows and
-Linux share the same menu/lifecycle code path and icon assets but are not yet
-manually verified.
+The lifecycle is automated in `e2e/desktop/electron-smoke.spec.ts` (Playwright
+`_electron`): isolated HOME + ephemeral non-7777 port, launch/window title,
+dashboard routes, hide-to-tray on window close, activate re-open, and graceful
+quit that releases the owned server port (`npm run test:e2e:desktop`; requires
+`npm run build` and a display — Linux CI needs `xvfb-run -a`). The tray menu
+template and route callbacks are unit-tested in `apps/desktop/test/tray.test.ts`.
+Windows and Linux share the same menu/lifecycle code path and icon assets but
+packaged builds are not yet manually verified.
 
 ---
 
@@ -1171,21 +1204,55 @@ npm run typecheck
 npm run test
 npm run test:core
 npm run test:cli
+npm run test:web    # web vitest: view-model + /api/skills/updates route
 npm run test:desktop
 npm run test:scripts
-npm run test -w plexus-agent-config-web  # Skills page update view-model
+npm run test:e2e    # Playwright browser flow + Electron smoke (built artifacts + Chromium)
+npm run test:e2e:web
+npm run test:e2e:desktop
+npm run test:all    # verify + E2E
 npm run check        # biome check
-npm run verify       # biome + core/cli/desktop/script tests + all builds
+npm run verify       # biome + core/cli/web/desktop/script tests + all builds
 npm run bump:patch
 npm run release:patch
 npm run ship -- "<subject>"
 ```
 
-The Skills page update view-model is unit-tested in
-`apps/web/test/skill-updates.test.ts` (`npm run test -w
-plexus-agent-config-web`, also picked up by `npm run test`). That script is not
-part of `npm run verify` yet; browser-level coverage and the remaining test
-command wiring are tracked in issue #19.
+Web tests (`npm run test:web`) cover the Skills update view-model
+(`apps/web/test/skill-updates.test.ts`) and the `/api/skills/updates` route
+(`apps/web/test/skills-updates-route.test.ts`); they are part of
+`npm run verify`.
+
+Browser/Electron E2E is deliberately **not** part of `npm run verify`:
+`scripts/release-npm.mjs` runs `verify` in the npm publish workflow without
+Chromium/Xvfb, and CI wiring is tracked in issue #20. E2E runs against
+production build output (`npm run build`) and needs Playwright's Chromium:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
+npm run build
+npx playwright install chromium    # Linux CI: npx playwright install --with-deps chromium
+npm run test:e2e                   # web + desktop projects, workers=1
+# Linux headless desktop smoke: xvfb-run -a npm run test:e2e
+```
+
+- The web E2E (`e2e/web/skills-update.spec.ts`) starts `next start` on an
+  ephemeral loopback port with a temporary `HOME`/`USERPROFILE` and intercepts
+  only `/api/skills/updates`, so no test touches real Plexus state, real agent
+  config, or GitHub.
+- The Electron E2E (`e2e/desktop/electron-smoke.spec.ts`) uses Playwright
+  `_electron`, strips an inherited `ELECTRON_RUN_AS_NODE`, uses its own temp
+  HOME and a non-7777 port, and cleans up the owned server/port on quit (with a
+  port-owner safety net for crashes). It passes `--no-sandbox --disable-gpu` by
+  default for sandboxed/headless hosts; override with
+  `PLEXUS_E2E_ELECTRON_FLAGS`.
+- Helpers fail with a build hint when `apps/web/.next`, `packages/*/dist`, or
+  `apps/desktop/dist` are missing. `npm run test:all` runs `verify` (which
+  builds) and then `test:e2e`.
+- CI recipe for #20: Node matrix latest 20.x/22.x, `npm ci`, `npm run verify`,
+  install Chromium (`--with-deps` on Linux), then `npm run test:e2e` (Linux
+  desktop under `xvfb-run -a`); cache `PLAYWRIGHT_BROWSERS_PATH`, Electron's
+  download cache, and npm. E2E is not wired into `.github/workflows/ci.yml` yet.
 
 `scripts/ship.mjs` is the one-shot release path:
 
@@ -1265,6 +1332,14 @@ Use Node 20 from nvm. The user's default PATH may point to an older Node.
 export PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$PATH"
 ```
 
+**Current requirement note (issue #19):** the web test toolchain (Vite 8 via
+Vitest 4) requires Node `^20.19.0 || >=22.12.0`; Node 20.17 fails loading the
+web Vitest config. Local validation for the skill-updates/desktop test work used
+Node **22.23.2** (`export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"`).
+`.nvmrc` (still `20`) and root `engines.node` (still `>=18.17`) were **not**
+changed in issue #19; aligning the project-wide Node policy is a separate
+follow-up (relevant to #20's CI matrix).
+
 ### Dev Server
 
 Port `7777` is reserved for Plexus.
@@ -1300,10 +1375,11 @@ cd /path/to/Plexus
 npm run verify
 ```
 
-Web changes should also run the web unit tests (not yet included in `verify`):
+Web changes can run the web tests alone; they are also included in
+`npm run verify`:
 
 ```bash
-npm run test -w plexus-agent-config-web
+npm run test:web
 ```
 
 Sanity-test a running dev server:
@@ -1315,13 +1391,16 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/api/backups
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/debug
 ```
 
-For desktop shell changes, run the focused tests/build and a manual smoke:
+For desktop shell changes, run the focused tests/build, the automated E2E
+smoke, and a manual smoke:
 
 ```bash
-export PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$PATH"
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
 cd /path/to/Plexus
 npm run test:desktop
-npm run build:desktop
+npm run build            # E2E needs built core/cli/web/desktop artifacts
+npx playwright install chromium
+npm run test:e2e:desktop
 npm run start:desktop
 ```
 
@@ -1331,6 +1410,21 @@ focuses the existing instance instead of starting a second server; `Quit Plexus`
 stops the owned server and releases its port. When a Plexus server is already
 running on the preferred port, the shell should reuse it; quitting the desktop
 app must leave that external server running.
+
+Browser-level Skills update flow and Electron smoke (separate from `verify`):
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
+cd /path/to/Plexus
+npm run verify              # biome + all unit suites + all builds
+npx playwright install chromium
+npm run test:e2e            # web + desktop projects
+# Linux headless desktop: xvfb-run -a npm run test:e2e
+```
+
+The E2E harness uses temporary HOME directories and ephemeral loopback ports,
+never port 7777; it intercepts `/api/skills/updates` in the web flow and does
+not navigate `/market` in the Electron smoke, so no test calls live GitHub.
 
 For desktop packaging changes, also run the unit tests and an unsigned local
 package smoke:
@@ -1411,9 +1505,9 @@ Current limitations:
 - Team subscription can clone/pull/status, but PR proposal and conflict
   workflows are manual.
 - Custom agents are instruction-file registry records only.
-- Skill update statuses and one-click updates are surfaced on the Skills page
-  through a pure client-side view-model; browser-level coverage of that flow is
-  still tracked in issue #19.
+- Skill update statuses and one-click updates are covered at the view-model,
+  API-route, and browser (Playwright) layers. E2E is not wired into CI yet
+  (#20), so `npm run verify` alone does not run the browser/Electron flows.
 - Skill updates cover single-skill tracked repos through the recorded
   `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
@@ -1425,9 +1519,17 @@ Current limitations:
 - No signing/notarization secrets are configured yet, so published desktop
   artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
   are added (partial Apple credentials fail the macOS job by design).
-- The tray menu and window lifecycle are smoke-tested on macOS (dev shell plus
-  packaged arm64 launch/quit cleanup); Windows/Linux packaged builds come from
-  the release workflow but are not manually verified yet.
+- The tray menu and window lifecycle are automated via Playwright `_electron`
+  on macOS (plus the dev-shell/package smoke); Windows/Linux packaged builds
+  come from the release workflow but are not manually verified yet, and the
+  Linux desktop E2E needs Xvfb + Electron runtime libs. Tray creation degrades
+  gracefully (no tray icon) when the host has no tray/AppIndicator host.
+- Browser/Electron E2E requires a prior `npm run build` plus Playwright's
+  Chromium download; it is intentionally kept out of `npm run verify` until
+  #20 wires CI and release gates.
+- `.nvmrc`/root `engines` still advertise Node 20/`>=18.17`, while Vitest 4 /
+  Vite 8 need Node `>=20.19` or `>=22.12`; local validation used Node 22.23.2.
+  Aligning the Node support policy is a follow-up outside issue #19.
 - The desktop shell has no compact menu bar panel, launch-at-login, or
   auto-update (explicitly out of scope for the shell).
 - The release workflows are still independent (`release.yml` creates the
@@ -1464,6 +1566,12 @@ Recently important fixes that must not regress:
 - `scripts/version-files.mjs` must include every workspace manifest and
   internal pin; `version-files.test.mjs` discovers workspaces from the root
   `package.json` and fails when one is missing (this caught `apps/desktop`).
+- `plexus skills update` reports the backup path and per-agent results for
+  post-write `sync-failed` outcomes (both single and update-all).
+- `/api/skills/updates` rejects malformed/non-object JSON bodies with `400`
+  before touching core.
+- Tray creation failure degrades to no tray icon instead of aborting desktop
+  startup (headless/CI portability).
 
 ---
 
@@ -1527,6 +1635,12 @@ Recently important fixes that must not regress:
 | Skills page UI (update statuses, actions, i18n) | `apps/web/components/skills-editor.tsx` |
 | Skill update view-model (pure merge/planning/result parsing) | `apps/web/lib/skill-updates.ts` |
 | Skill update view-model tests | `apps/web/test/skill-updates.test.ts` |
+| Skill update API route tests | `apps/web/test/skills-updates-route.test.ts` |
+| Skill update core failure/backup tests | `packages/core/test/skill-updates.test.ts`, `packages/core/test/backup-skill-update.test.ts` |
+| CLI skill command tests | `packages/cli/test/skills.test.ts`, `packages/cli/test/bin-skills.test.ts` |
+| Browser-level Skills update E2E | `e2e/web/skills-update.spec.ts` (+ `e2e/web/harness.ts`) |
+| Electron launch/window/quit smoke | `e2e/desktop/electron-smoke.spec.ts` (+ `e2e/support/`) |
+| Playwright config (web + desktop projects) | `playwright.config.ts` |
 | Refactor docs | `docs/refactor/` |
 
 ---

@@ -58,7 +58,11 @@ export async function GET(req: Request) {
  */
 export async function POST(req: Request) {
   try {
-    const body = (await req.json().catch(() => ({}))) as {
+    const raw: unknown = await req.json().catch(() => ({}));
+    // Malformed JSON, `null`, arrays, and primitives are not valid request
+    // bodies; normalize them to an empty object so validation returns 400
+    // instead of a 500 from reading properties off `null`.
+    const body = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}) as {
       id?: unknown;
       all?: unknown;
       force?: unknown;

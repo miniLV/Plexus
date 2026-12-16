@@ -112,6 +112,26 @@ describe("parseSkillsArgs", () => {
     expect(parseSkillsArgs(["check", "--all"])).toMatchObject({ ok: false });
     expect(parseSkillsArgs(["check", "--unknown"])).toMatchObject({ ok: false });
   });
+
+  it("rejects duplicate ids and --all placed before an id", () => {
+    const duplicate = parseSkillsArgs(["update", "demo-skill", "other-skill"]);
+    expect(duplicate).toMatchObject({ ok: false });
+    expect(!duplicate.ok && duplicate.error).toMatch(/Unexpected argument "other-skill"/);
+
+    const duplicateCheck = parseSkillsArgs(["check", "demo-skill", "other-skill"]);
+    expect(duplicateCheck).toMatchObject({ ok: false });
+    expect(!duplicateCheck.ok && duplicateCheck.error).toMatch(/Unexpected argument/);
+
+    const allThenId = parseSkillsArgs(["update", "--all", "demo-skill"]);
+    expect(allThenId).toMatchObject({ ok: false });
+    expect(!allThenId.ok && allThenId.error).toMatch(/either a skill id or --all/);
+
+    // Flags may appear in any order relative to the id.
+    expect(parseSkillsArgs(["update", "--force", "demo-skill"])).toEqual({
+      ok: true,
+      options: { action: "update", id: "demo-skill", all: false, force: true, json: false },
+    });
+  });
 });
 
 describe("runSkillsCommand check", () => {
@@ -328,5 +348,144 @@ describe("runSkillsCommand update", () => {
     expect(out.errors.join("\n")).toContain("Usage:");
     expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
     expect(coreMock.applySkillUpdates).not.toHaveBeenCalled();
+  });
+
+  it("reports backup and per-agent results when a single update sync fails", async () => {
+    coreMock.applySkillUpdate.mockResolvedValue({
+      ok: false,
+      id: "demo-skill",
+      updated: true,
+      commit: "2222222222222222222222222222222222222222",
+      previousFingerprint: "old",
+      fingerprint: "new",
+      backup: "/tmp/backups/2026-12-16T00-00-00-000Z",
+      code: "sync-failed",
+      error:
+        "Updated the skill in the Plexus store, but syncing some agents failed: codex: disk full",
+      results: [
+        { agent: "claude-code", applied: { mcp: 0, skills: 1 }, warnings: [], errors: [] },
+        {
+          agent: "codex",
+          applied: { mcp: 0, skills: 0 },
+          warnings: [],
+          errors: ["disk full"],
+        },
+      ],
+    });
+    const out = capture();
+
+    const code = await runSkillsCommand(["update", "demo-skill"], out.io);
+
+    expect(code).toBe(1);
+    const text = out.lines.join("\n");
+    expect(text).toContain("syncing some agents failed");
+    expect(text).toContain("backup: /tmp/backups/2026-12-16T00-00-00-000Z");
+    expect(text).toContain("claude-code");
+    expect(text).toContain("codex");
+    expect(text).toContain("disk full");
+  });
+
+  it("reports backup and per-agent results when a batch update entry sync fails", async () => {
+    coreMock.applySkillUpdates.mockResolvedValue({
+      ok: false,
+      updated: 0,
+      unchanged: 1,
+      failed: 1,
+      results: [
+        {
+          ok: false,
+          id: "broken-skill",
+          updated: true,
+          commit: "2222222222222222222222222222222222222222",
+          backup: "/tmp/backups/2026-12-16T00-00-00-000Z",
+          code: "sync-failed",
+          error:
+            "Updated the skill in the Plexus store, but syncing some agents failed: codex: nope",
+          results: [
+            { agent: "claude-code", applied: { mcp: 0, skills: 1 }, warnings: [], errors: [] },
+            { agent: "codex", applied: { mcp: 0, skills: 0 }, warnings: [], errors: ["nope"] },
+          ],
+        },
+        {
+          ok: true,
+          id: "other-skill",
+          updated: false,
+          commit: "1111111111111111111111111111111111111111",
+        },
+      ],
+      skipped: [],
+    });
+    const out = capture();
+
+    const code = await runSkillsCommand(["update", "--all"], out.io);
+
+    expect(code).toBe(1);
+    const text = out.lines.join("\n");
+    expect(text).toContain("broken-skill");
+    expect(text).toContain("backup: /tmp/backups/2026-12-16T00-00-00-000Z");
+    expect(text).toContain("claude-code");
+    expect(text).toContain("codex");
+    expect(text).toContain("nope");
+    expect(text).toMatch(/1 updated|0 updated/);
+  });
+
+  it("emits the raw result as JSON for failed and sync-failed updates", async () => {
+    const refused = {
+      ok: false,
+      id: "demo-skill",
+      updated: false,
+      code: "local-modified",
+      error: "local modifications",
+    };
+    coreMock.applySkillUpdate.mockResolvedValue(refused);
+    const singleOut = capture();
+
+    expect(await runSkillsCommand(["update", "demo-skill", "--json"], singleOut.io)).toBe(1);
+    expect(JSON.parse(singleOut.lines.join("\n"))).toEqual(refused);
+
+    const syncFailed = {
+      ok: false,
+      id: "demo-skill",
+      updated: true,
+      commit: "2222222222222222222222222222222222222222",
+      backup: "/tmp/backups/2026-12-16T00-00-00-000Z",
+      code: "sync-failed",
+      error: "sync failed",
+      results: [{ agent: "codex", applied: { mcp: 0, skills: 0 }, warnings: [], errors: ["nope"] }],
+    };
+    coreMock.applySkillUpdate.mockResolvedValue(syncFailed);
+    const syncOut = capture();
+
+    expect(await runSkillsCommand(["update", "demo-skill", "--json"], syncOut.io)).toBe(1);
+    expect(JSON.parse(syncOut.lines.join("\n"))).toEqual(syncFailed);
+
+    const batchFailed = {
+      ok: false,
+      updated: 0,
+      unchanged: 0,
+      failed: 1,
+      results: [{ ok: false, id: "demo-skill", updated: false, code: "upstream-error" }],
+      skipped: [],
+    };
+    coreMock.applySkillUpdates.mockResolvedValue(batchFailed);
+    const batchOut = capture();
+
+    expect(await runSkillsCommand(["update", "--all", "--json"], batchOut.io)).toBe(1);
+    expect(JSON.parse(batchOut.lines.join("\n"))).toEqual(batchFailed);
+  });
+
+  it("exits 1 with a clear message when the core call throws", async () => {
+    coreMock.applySkillUpdate.mockRejectedValue(new Error("network down"));
+    const updateOut = capture();
+
+    expect(await runSkillsCommand(["update", "demo-skill"], updateOut.io)).toBe(1);
+    expect(updateOut.errors.join("\n")).toContain("Skill update failed: network down");
+    expect(updateOut.lines).toEqual([]);
+
+    coreMock.checkSkillUpdates.mockRejectedValue(new Error("github timeout"));
+    const checkOut = capture();
+
+    expect(await runSkillsCommand(["check"], checkOut.io)).toBe(1);
+    expect(checkOut.errors.join("\n")).toContain("Skill update failed: github timeout");
   });
 });

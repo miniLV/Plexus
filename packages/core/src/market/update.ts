@@ -614,6 +614,11 @@ async function applyUpdateFromEvaluation(
 
     let syncResults: SyncResult[];
     try {
+      // runSync() takes its own pre-sync snapshot of native agent configs in
+      // addition to snapshotSkillUpdate() above. Both snapshots are kept
+      // deliberately: `backup` is the recovery point for the previous canonical
+      // bundle + native state, while runSync's snapshot belongs to the normal
+      // sync path (documented in CLAUDE.md 4.9).
       syncResults = (await runSync()).results;
     } catch (err) {
       return {
