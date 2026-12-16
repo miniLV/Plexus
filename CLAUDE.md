@@ -78,6 +78,7 @@ Plexus/
 ├── tsconfig.base.json             # strict shared TS config
 ├── biome.json                     # formatter/linter config
 ├── .nvmrc                         # Node 20.19.6 (supported: ^20.19.0 || >=22.12.0)
+├── .gitattributes                 # LF working-tree checkout + binary asset rules
 ├── .github/workflows/             # ci.yml + publish-npm.yml release orchestrator (+ reusable helpers)
 ├── README.md
 ├── CLAUDE.md                      # this file
@@ -1320,6 +1321,14 @@ Desktop release steps (see `docs/desktop-release.md`):
   - `e2e-advisory` runs the same E2E workflow on macOS/Windows with
     `advisory: true`; hosted-runner GUI/tray quirks stay visible without
     becoming required gates.
+  - Windows hardening: `.gitattributes` forces LF checkout (`* text=auto eol=lf`;
+    binary assets are unset) so Biome does not report hundreds of CRLF
+    diagnostics on Windows checkouts. Windows build/test/package steps also set
+    `USERPROFILE` and `HOME` to a clean `$RUNNER_TEMP/plexus-home`; otherwise
+    Next's build glob fails with EPERM on the default profile's
+    `Application Data` junction. This isolation lives in `_verify.yml`,
+    `_e2e.yml`, and the Windows matrix leg of `release-desktop.yml`. Windows
+    verify/E2E jobs remain advisory until CI proves them reliable.
 - Reusable workflows are `_verify.yml`, `_e2e.yml`, `release-desktop.yml`, and
   `release.yml`. `continue-on-error` is applied inside the reusable verify/E2E
   jobs (`inputs.advisory`) because GitHub Actions does not allow it on a caller
@@ -1582,7 +1591,9 @@ Current limitations:
 - Secrets are plaintext in the local store.
 - Packaged `npx plexus` distribution is not fully hardened.
 - Windows is best-effort: the Windows verify and E2E CI jobs are advisory, and
-  packaged Windows builds are not manually verified yet.
+  packaged Windows builds are not manually verified yet. Windows jobs check out
+  LF (`.gitattributes`) and isolate `USERPROFILE`/`HOME` for build/test/package
+  steps, but remain advisory until CI proves them stable.
 - No signing/notarization secrets are configured yet, so published desktop
   artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
   are added (partial Apple credentials fail the macOS job by design). CI can
@@ -1659,6 +1670,11 @@ Recently important fixes that must not regress:
   `engines.node` (`^20.19.0 || >=22.12.0`) are the supported floor (Vite 8).
 - Signing remains conditional: empty secrets must produce ad-hoc/unsigned
   builds, and verify/E2E jobs must not require signing secrets.
+- Windows CI/build must keep LF checkouts (`.gitattributes`) and isolated
+  `USERPROFILE`/`HOME` during Next builds/packaging; otherwise Biome reports
+  CRLF errors and Next's glob fails with EPERM on the `Application Data` profile
+  junction. `_verify.yml`, `_e2e.yml`, and the Windows leg of
+  `release-desktop.yml` all apply the isolation.
 - `scripts/bundle-npm-deps.mjs` must rewrite bare `plexus-agent-config-core`
   imports in every compiled CLI `dist/*.js` module (not just `bin.js`);
   `release-npm.mjs` inspects all of them. `npm run release:npm:dry` must pass

@@ -61,6 +61,23 @@ function workflowCallInputs(doc) {
   return doc.on?.workflow_call?.inputs ?? {};
 }
 
+/**
+ * Windows profile junctions such as "Application Data" make Next's build glob
+ * scan fail with EPERM. The workflow must run a Windows-only step that writes a
+ * clean USERPROFILE/HOME to GITHUB_ENV before build/test/packaging steps.
+ */
+function windowsHomeIsolationStep(doc, jobId) {
+  return steps(doc, jobId).find(
+    (step) =>
+      step.if === "runner.os == 'Windows'" &&
+      typeof step.run === "string" &&
+      step.run.includes("GITHUB_ENV") &&
+      step.run.includes("RUNNER_TEMP") &&
+      step.run.includes("USERPROFILE=") &&
+      step.run.includes("HOME="),
+  );
+}
+
 describe("workflow files", () => {
   it("includes the expected workflow set and every file parses as YAML", () => {
     expect(WORKFLOW_FILES).toEqual(
@@ -221,6 +238,22 @@ describe("verify reusable workflow", () => {
     expect(setupNode.with["cache-dependency-path"]).toBe("package-lock.json");
   });
 
+  it("isolates USERPROFILE/HOME for Windows verify builds and tests", () => {
+    const doc = workflow("_verify.yml");
+    const list = steps(doc, "verify");
+    const isolation = windowsHomeIsolationStep(doc, "verify");
+    expect(isolation).toBeTruthy();
+    expect(isolation.if).toBe("runner.os == 'Windows'");
+
+    const index = list.indexOf(isolation);
+    const npmCi = list.findIndex((step) => step.run === "npm ci");
+    const verifyStep = stepIndexByRun(doc, "verify", /npm run verify/);
+    const typecheckStep = stepIndexByRun(doc, "verify", /npm run typecheck/);
+    expect(index).toBeGreaterThan(npmCi);
+    expect(index).toBeLessThan(verifyStep);
+    expect(index).toBeLessThan(typecheckStep);
+  });
+
   it("never puts continue-on-error on a reusable-workflow caller job", () => {
     for (const file of WORKFLOW_FILES) {
       for (const [jobId, value] of jobsWithUses(workflow(file))) {
@@ -302,6 +335,22 @@ describe("e2e reusable workflow", () => {
         expect(step.if, run).toBe("runner.os == 'Linux'");
       }
     }
+  });
+
+  it("isolates USERPROFILE/HOME before the Windows build and E2E steps", () => {
+    const doc = workflow("_e2e.yml");
+    const list = steps(doc, "e2e");
+    const isolation = windowsHomeIsolationStep(doc, "e2e");
+    expect(isolation).toBeTruthy();
+    expect(isolation.if).toBe("runner.os == 'Windows'");
+
+    const index = list.indexOf(isolation);
+    const npmCi = list.findIndex((step) => step.run === "npm ci");
+    const build = list.findIndex((step) => step.run === "npm run build");
+    const nonLinuxTest = list.findIndex((step) => step.run === "npm run test:e2e");
+    expect(index).toBeGreaterThan(npmCi);
+    expect(index).toBeLessThan(build);
+    expect(index).toBeLessThan(nonLinuxTest);
   });
 });
 
@@ -422,6 +471,22 @@ describe("desktop build reusable workflow", () => {
     expect(upload.with.path).toContain("apps/desktop/release/*.AppImage");
     expect(upload.with.path).toContain("apps/desktop/release/*.deb");
   });
+
+  it("isolates USERPROFILE/HOME before Windows desktop packaging", () => {
+    const doc = workflow("release-desktop.yml");
+    const list = steps(doc, "build");
+    const isolation = windowsHomeIsolationStep(doc, "build");
+    expect(isolation).toBeTruthy();
+    expect(isolation.if).toBe("runner.os == 'Windows'");
+
+    const index = list.indexOf(isolation);
+    const npmCi = list.findIndex((step) => step.run === "npm ci");
+    const packageIndex = list.findIndex((step) =>
+      (step.run ?? "").startsWith("npm run dist:desktop"),
+    );
+    expect(index).toBeGreaterThan(npmCi);
+    expect(index).toBeLessThan(packageIndex);
+  });
 });
 
 describe("GitHub release helper workflow", () => {
@@ -474,5 +539,19 @@ describe("toolchain alignment", () => {
     expect(scripts.verify).toContain("build");
     expect(scripts["test:e2e"]).toBe("playwright test");
     expect(scripts["test:all"]).toBe("npm run verify && npm run test:e2e");
+  });
+
+  it("forces LF checkout line endings for Windows via .gitattributes", () => {
+    const attributes = readFileSync(join(ROOT, ".gitattributes"), "utf8");
+    expect(attributes).not.toContain("\r");
+    const lines = attributes
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    expect(lines).toContain("* text=auto eol=lf");
+    // Binary assets must never be line-ending normalized.
+    expect(lines).toContain("*.png binary");
+    expect(lines).toContain("*.ico binary");
+    expect(lines).toContain("*.icns binary");
   });
 });
