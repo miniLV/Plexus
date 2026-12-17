@@ -294,8 +294,10 @@ a single `release-<tag>` concurrency group with `cancel-in-progress: false`):
    `npm run typecheck`.
 3. **e2e** — reusable `_e2e.yml` on `ubuntu-24.04` Node 22.x: builds the
    workspaces, installs Chromium + Xvfb + Electron runtime libraries, and runs
-   `xvfb-run -a npm run test:e2e` (Playwright web flow + Electron smoke). This
-   is a required release gate and stays out of `npm run verify`.
+   `xvfb-run -a npm run test:e2e` (Playwright web flow + Electron smoke: routes
+   including the mocked `/market` and `/agents/[id]`, hide-to-tray/quit, and the
+   second-instance lock). This is a required release gate and stays out of
+   `npm run verify`.
 4. **desktop** — reusable `release-desktop.yml`, four-platform matrix:
    - `macos-latest` arm64 → `Plexus-<version>-mac-arm64.dmg` + `.zip`
    - `macos-15-intel` x64 → `Plexus-<version>-mac-x64.dmg` + `.zip`
@@ -380,8 +382,8 @@ ad-hoc/unsigned artifacts (partial Apple credentials still fail loudly):
 
 - Automated in CI: expected artifact names and non-empty files per platform
   (7-file set), `SHA256SUMS.txt` generation + verification, GitHub Release
-  asset-name set, npm tarball/registry smoke, and the Electron
-  launch/routes/hide/quit smoke plus the Playwright web flow.
+  asset-name set, npm tarball/registry smoke, the Electron
+  launch/routes/hide/quit/second-instance smoke, and the Playwright web flow.
 - Not verified without secrets or real hardware: Gatekeeper acceptance
   (`spctl`), Developer ID chain/team identity, notarization/stapling,
   Authenticode publisher/chain/timestamp and SmartScreen reputation, installer

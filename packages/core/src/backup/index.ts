@@ -64,6 +64,10 @@ function backupFileName(filePath: string): string {
   return `${parsed.name}.${hash}${parsed.ext || ".bak"}`;
 }
 
+function commandBackupName(agentId: AgentId, commandPath: string): string {
+  return `${agentId}-command-${path.basename(commandPath)}`;
+}
+
 function skillBackupName(label: string, skillPath: string): string {
   const parsed = path.parse(skillPath);
   const hash = crypto
@@ -102,6 +106,32 @@ async function collectAgentEntries(dir: string): Promise<BackupEntry[]> {
         });
       } catch {
         // best-effort; skip agents we can't read
+      }
+    }
+
+    if (caps.commandsDir && (await pathExists(caps.commandsDir))) {
+      const commandFiles = await listNativeCommandFiles(caps.commandsDir);
+      for (const commandPath of commandFiles) {
+        const backupPath = path.join(dir, commandBackupName(agentId, commandPath));
+        try {
+          const lst = await fs.lstat(commandPath);
+          const wasSymlink = lst.isSymbolicLink();
+          const linkTarget = wasSymlink ? await fs.readlink(commandPath) : undefined;
+          // Always copy resolved bytes (including symlink targets) so restore
+          // is self-contained even when the Plexus command cache was rewritten.
+          const content = await fs.readFile(commandPath);
+          await fs.writeFile(backupPath, content);
+          entries.push({
+            agent: agentId,
+            kind: "file",
+            backupPath,
+            originalPath: commandPath,
+            wasSymlink,
+            linkTarget,
+          });
+        } catch {
+          // best-effort; skip commands we can't read
+        }
       }
     }
 
@@ -228,6 +258,37 @@ async function listNativeSkillDirs(skillsDir: string): Promise<string[]> {
     skillDirs.push(fullPath);
   }
   return skillDirs;
+}
+
+/**
+ * List OpenCode command projection files (`~/.config/opencode/commands/*.md`)
+ * without following directory symlinks or reading file contents.
+ */
+async function listNativeCommandFiles(commandsDir: string): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(commandsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const commandFiles: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || !entry.name.endsWith(".md")) continue;
+    const fullPath = path.join(commandsDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      try {
+        const st = await fs.stat(fullPath);
+        if (!st.isFile()) continue;
+      } catch {
+        continue;
+      }
+    } else if (!entry.isFile()) {
+      continue;
+    }
+    commandFiles.push(fullPath);
+  }
+  return commandFiles;
 }
 
 async function pruneOldBackups(keep: number): Promise<void> {

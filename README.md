@@ -262,7 +262,7 @@ local machine
   <img src="docs/assets/readme/market.png" alt="Plexus skill market" width="860" />
 </p>
 
-已经安装过的技能会显示 **Installed**。如果某个 repo 不是单技能仓库（没有 `SKILL.md`，或包含多个技能），安装会返回清晰的提示而不会写坏配置。
+已经安装过的技能会显示 **Installed**。如果某个 repo 不是单技能仓库（没有 `SKILL.md`、包含多个技能，或 `SKILL.md` 缺少可用的 YAML frontmatter / 非空 `name`），安装会返回清晰的提示而不会写坏配置。安装还会拒绝所选 `SKILL.md` 或同目录资源通过 symlink 解析到下载仓库之外的 bundle。
 
 安装后可以在 dashboard 的 **技能（Skills）** 页面 **市场更新** 面板检查上游更新，也可以用 CLI 的 `plexus skills check` / `plexus skills update`；完整流程见下文「技能更新」。
 
@@ -278,14 +278,14 @@ local machine
   - native-only 和手动技能没有市场来源；正常同步仍然会处理 store 与原生目录之间的投射。
   - `plexus skills check` 只扫描 personal store，team 和 native-only 行不会出现在 CLI 输出里。
 
-检查会对比安装时记录的 commit 与上游 ref（未记录 ref 时使用仓库默认分支）的当前 commit，并对比当前 bundle 与安装时记录的 bundle fingerprint。状态包括：**Update available**（上游有新提交；安装时未记录 commit 也算可更新）、**Local modified**（本地文件与记录指纹不一致，即使上游没变也会报本地修改）、**Up to date**、**Untracked** 和 **Check failed**（repo 被删除或改名、ref 不存在、GitHub 限流或来源路径无效等；检查失败只报告错误，不写入任何文件）。
+检查会对比安装时记录的 commit 与上游 ref（未记录 ref 时使用仓库默认分支）的当前 commit，并对比当前 bundle 与安装时记录的 bundle fingerprint。如果安装时没能记录 commit（例如 GitHub API 短暂失败），检查会下载并校验该上游版本，对比暂存后的 bundle fingerprint，而不是直接假设有更新：干净且内容未变的技能会报告 **Up to date**，上游内容确实不同才报告 **Update available**。状态包括：**Update available**、**Local modified**（本地文件与记录指纹不一致，即使上游没变也会报本地修改）、**Up to date**、**Untracked** 和 **Check failed**（repo 被删除或改名、ref 不存在、GitHub 限流或来源路径无效等；检查失败只报告错误，不写入任何文件）。
 
 ### 本地修改保护与强制更新
 
 Plexus 不会静默覆盖你在 personal store 里的修改：
 
 - 本地有修改的技能（且检查成功）：`plexus skills update <id>` 会拒绝更新并提示使用 `--force`；`plexus skills update --all` 会跳过它们（除非显式传 `--force`）。Dashboard 里这些行显示 **Local modified**，需要点击 **Update…**（上游也有更新时）或 **Reset…**（上游未变时）并在确认框中确认；单个技能的确认框会说明技能名以及上游是否也有变化。**Update all** 如果可能覆盖本地修改，也会先弹出确认并列出受影响的技能。
-- 传入 `--force` / 在确认框中继续后，本地修改会被上游版本替换；即使上游本身没有新 commit，也会用当前上游内容重置本地副本。
+- 传入 `--force` / 在确认框中继续后，本地修改会被上游版本替换；即使上游本身没有新 commit，也会用当前上游内容重置本地副本。在浏览器路径中，**全部更新**只会强制覆盖确认框中点名列出的本地修改技能；检查时看起来干净、之后才被编辑的技能仍会按本地修改跳过。CLI 保留 `plexus skills update --all --force` 作为显式的强制开关。
 - 上游有更新且本地无修改的技能可以直接更新。
 
 ### 更新过程与安全保证
@@ -380,7 +380,7 @@ npm run dist:desktop -- --mac --arm64 --dir   # 未打包的 .app，便于本地
 - 桌面 App 是现有 dashboard 的外壳，不包含独立的紧凑菜单栏面板（后续单独跟进）。
 - 不提供 launch at login / 开机自启，也没有内置自动更新；升级方式是安装新的 release 产物。
 - Project-level skill workspaces（项目级技能工作区）不在本次 release 范围内；Plexus 仍只管理用户级配置（project-scoped MCP 文件也暂不支持）。
-- Windows 的 Plexus core 支持仍是 best-effort；macOS arm64 打包产物已做过本地启动 smoke（托盘与单实例交互仍在手动 checklist 中），macOS x64、Windows 和 Linux 的打包产物由 release matrix 构建，尚未在这些平台上手动完成端到端 smoke。完整检查项见 [docs/desktop-release.md](./docs/desktop-release.md) 的手动 smoke checklist。
+- Windows 的 Plexus core 支持仍是 best-effort；macOS arm64 打包产物已做过本地启动 smoke（单实例锁另有基于开发构建的自动化 Electron smoke 覆盖，托盘交互仍在手动 checklist 中），macOS x64、Windows 和 Linux 的打包产物由 release matrix 构建，尚未在这些平台上手动完成端到端 smoke。完整检查项见 [docs/desktop-release.md](./docs/desktop-release.md) 的手动 smoke checklist。
 - 无托盘支持的环境中可能看不到托盘图标；签名 / notarization 取决于 secrets，配置前产物是 ad-hoc / unsigned。
 
 ## CLI

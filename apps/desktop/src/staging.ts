@@ -150,7 +150,7 @@ export function collectProductionDependencyCopies(
 export interface StageRuntimeOptions {
   repoRoot: string;
   appDir: string;
-  /** Defaults to `<appDir>/.packaging/plexus`. */
+  /** Defaults to `<appDir>/.packaging/resources/plexus`. */
   stageDir?: string;
   log?: (message: string) => void;
 }

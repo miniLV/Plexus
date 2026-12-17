@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { type ElectronApplication, _electron as electron } from "playwright";
@@ -51,10 +52,13 @@ export interface DesktopAppHandle {
   cleanup(): Promise<void>;
 }
 
-export interface LaunchDesktopOptions {
-  /** Reserved for tests that need to force a specific (still non-7777) port. */
-  port?: number;
-  extraEnv?: Record<string, string | undefined>;
+export interface SecondDesktopInstanceResult {
+  /** Ephemeral port the second process was told to use. */
+  port: number;
+  /** True when the process exited within the timeout (lock contention). */
+  exited: boolean;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
 }
 
 /**
@@ -63,18 +67,15 @@ export interface LaunchDesktopOptions {
  * teardown: `quitAndWaitForClose()` drives the app's normal quit path, and
  * `cleanup()` is an idempotent safety net for `finally` / `afterAll`.
  */
-export async function launchDesktopApp(
-  options: LaunchDesktopOptions = {},
-): Promise<DesktopAppHandle> {
+export async function launchDesktopApp(): Promise<DesktopAppHandle> {
   const repoRoot = repoRootFromSupport();
   assertBuildArtifacts(repoRoot, DESKTOP_BUILD_ARTIFACTS);
   const home = await createTempHome("desktop");
-  const port = options.port ?? (await allocateFreePort());
+  const port = await allocateFreePort();
   const env = buildIsolatedEnv(home.dir, {
     PLEXUS_PORT: String(port),
     PLEXUS_CLI_BIN: path.join(repoRoot, "packages", "cli", "dist", "bin.js"),
     PLEXUS_WEB_DIR: path.join(repoRoot, "apps", "web"),
-    ...options.extraEnv,
   });
 
   let app: ElectronApplication;
@@ -177,4 +178,66 @@ export async function launchDesktopApp(
     didOwnedServerStopGracefully: () => stoppedByApp,
     cleanup,
   };
+}
+
+/**
+ * Spawn a second Electron process against the same isolated HOME/profile as a
+ * running desktop app. `requestSingleInstanceLock()` should make it quit
+ * without starting another dashboard server; the returned promise resolves
+ * when the process exits (or is killed after the timeout).
+ */
+export async function launchSecondDesktopInstance(
+  handle: DesktopAppHandle,
+  timeoutMs = 20_000,
+): Promise<SecondDesktopInstanceResult> {
+  const repoRoot = repoRootFromSupport();
+  assertBuildArtifacts(repoRoot, DESKTOP_BUILD_ARTIFACTS);
+  const port = await allocateFreePort();
+  const env = buildIsolatedEnv(handle.home.dir, {
+    PLEXUS_PORT: String(port),
+    PLEXUS_CLI_BIN: path.join(repoRoot, "packages", "cli", "dist", "bin.js"),
+    PLEXUS_WEB_DIR: path.join(repoRoot, "apps", "web"),
+  });
+  const child = spawn(
+    resolveElectronBinary(),
+    [
+      path.join(repoRoot, "apps", "desktop"),
+      ...resolveElectronLaunchFlags(),
+      "--port",
+      String(port),
+    ],
+    {
+      cwd: path.join(repoRoot, "apps", "desktop"),
+      env,
+      stdio: "ignore",
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    },
+  );
+
+  const result = await new Promise<{
+    exited: boolean;
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+  }>((resolve) => {
+    let settled = false;
+    const finish = (outcome: {
+      exited: boolean;
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+    }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      if (child.pid) killProcessTree(child.pid, "SIGKILL");
+      finish({ exited: false, exitCode: child.exitCode, signal: child.signalCode });
+    }, timeoutMs);
+    child.once("exit", (code, signal) => finish({ exited: true, exitCode: code, signal }));
+    child.once("error", () => finish({ exited: false, exitCode: null, signal: null }));
+  });
+
+  return { port, ...result };
 }

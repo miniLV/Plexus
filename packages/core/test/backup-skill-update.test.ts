@@ -14,7 +14,9 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { setupSandbox } from "./_setup.js";
 
 const sandbox = await setupSandbox("backup-skill-update");
-const { listBackups, snapshotSkillUpdate } = await import("../src/backup/index.js");
+const { listBackups, restoreSnapshot, snapshotSkillUpdate } = await import(
+  "../src/backup/index.js"
+);
 const { AGENT_PATHS, PLEXUS_PATHS } = await import("../src/store/paths.js");
 
 afterAll(() => sandbox.cleanup());
@@ -127,6 +129,45 @@ describe("snapshotSkillUpdate", () => {
     // The manifest on disk and listBackups() expose the same snapshot.
     const listed = (await listBackups()).find((backup) => backup.dir === snap.dir);
     expect(listed?.entries).toEqual(snap.entries);
+  });
+
+  it("snapshots and restores OpenCode command projections", async () => {
+    const canonicalDir = await seedCanonicalSkill("command-skill");
+    const commandsDir = AGENT_PATHS.opencode.commandsDir ?? "";
+    const cachePath = path.join(PLEXUS_PATHS.commandsCache, "command-skill.md");
+    const commandPath = path.join(commandsDir, "command-skill.md");
+    const oldCommand = "---\ndescription: command skill\n---\n# Command v1\n";
+    const newCommand = "---\ndescription: command skill\n---\n# Command v2\n";
+    await fs.mkdir(path.dirname(cachePath), { recursive: true });
+    await fs.writeFile(cachePath, oldCommand, "utf8");
+    await fs.mkdir(commandsDir, { recursive: true });
+    await fs.symlink(cachePath, commandPath, "file");
+
+    const snap = await snapshotSkillUpdate({
+      skillId: "command-skill",
+      skillDir: canonicalDir,
+      reason: "update skill command-skill",
+    });
+
+    const commandEntry = snap.entries.find((entry) => entry.originalPath === commandPath);
+    expect(commandEntry).toMatchObject({
+      agent: "opencode",
+      kind: "file",
+      wasSymlink: true,
+      linkTarget: cachePath,
+    });
+    await expect(fs.readFile(commandEntry!.backupPath, "utf8")).resolves.toBe(oldCommand);
+
+    // Simulate an update rewriting the projected command (the adapter rewrites
+    // the cache file and re-links/replaces the native command).
+    await fs.writeFile(cachePath, newCommand, "utf8");
+    await fs.rm(commandPath, { force: true });
+    await fs.writeFile(commandPath, newCommand, "utf8");
+
+    const restored = await restoreSnapshot(snap.id);
+
+    expect(restored.errors).toEqual([]);
+    await expect(fs.readFile(commandPath, "utf8")).resolves.toBe(oldCommand);
   });
 
   it("throws and removes the partial snapshot when the canonical bundle is missing", async () => {

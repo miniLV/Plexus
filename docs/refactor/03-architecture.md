@@ -430,6 +430,98 @@ hatch documented in `CONTRIBUTING.md`.
 
 **Consequences.** Cold cache run ~5 min; warm ~2 min. Acceptable.
 
+### ADR-012 — Test, CI, desktop release, and npm Trusted Publishing architecture
+
+**Status:** Accepted. Supersedes ADR-008 (test strategy) and ADR-011 (single CI
+workflow and separate release workflow).
+
+**Context.** The 1.0 plan assumed a small Vitest core suite, a single Playwright
+smoke, one `ci.yml` matrix, and a tag-triggered `release.yml` that published
+npm. The skill-update and desktop epics added a Next.js dashboard update flow,
+an Electron shell with a packaged runtime, an npm Trusted Publishing entry, and
+four-platform desktop artifacts. ADR-008 and ADR-011 are append-only and no
+longer describe the repository; a new record is needed so contributors and
+agents do not optimise against stale gates.
+
+**Decision.**
+
+- **Test layers.** `npm run verify` is the browser-free gate: Biome check,
+  Vitest suites for `packages/core`, `packages/cli`, `apps/web` (Skills update
+  view-model + `/api/skills/updates` route), `apps/desktop` (shell, packaging,
+  staging, tray, navigation), and root `scripts/`, followed by all workspace
+  builds. `npm run typecheck` runs after the web build so Next-generated types
+  exist. Playwright E2E is intentionally separate (`npm run test:e2e`): the web
+  project runs the Skills update browser flow against a real `next start` and
+  temporary `HOME` while intercepting only `/api/skills/updates`; the desktop
+  project launches the production-built Electron shell and smoke-tests routes
+  (including the tray's `/market` route with a mocked `/api/market`, and
+  `/agents/[id]`), hide-to-tray, reactivation, graceful quit, and second-instance
+  rejection without a duplicate server. No E2E test uses live GitHub or the
+  developer's real agent config. Packaged-artifact launch smoke tests on the
+  four release targets and real-GitHub browser E2E remain manual/future work;
+  tray menu clicks are covered by unit tests, not native automation.
+- **CI topology.** `ci.yml` runs on pull requests and pushes to `master`. It
+  calls reusable `_verify.yml` for the required matrix (Ubuntu Node 20.19.6 /
+  20.x / 22.x and macOS 20.x / 22.x) and an advisory Windows 22.x leg, then
+  calls reusable `_e2e.yml` for a required Ubuntu 24.04 Node 22.x run under
+  Xvfb and advisory macOS/Windows runs. Windows jobs isolate `HOME`/`USERPROFILE`
+  to a clean temp directory because Next's build glob hits EPERM on the default
+  profile's junction points; `.gitattributes` forces LF checkout so Biome is
+  not noisy. Reusable jobs carry `continue-on-error: ${{ inputs.advisory }}`
+  because callers cannot set it on a `uses:` job.
+- **Release topology.** `.github/workflows/publish-npm.yml` (display name
+  `release`) is the single `v*.*.*` tag and `workflow_dispatch` entry. It is the
+  only tag-triggered workflow: `resolve` validates `vX.Y.Z` against the tag's
+  `package.json`, then `verify` and `e2e` run through the reusable workflows,
+  `release-desktop.yml` builds macOS arm64/x64, Windows x64 NSIS, and Linux
+  x64 AppImage/deb artifacts, the npm job publishes through Trusted Publishing,
+  and `release.yml` creates/updates the GitHub Release with the exact seven
+  artifacts plus `SHA256SUMS.txt` (eight assets asserted). The npm job is gated
+  on verify, E2E, and desktop success; re-runs are idempotent (npm skips an
+  already published version and verifies it; release assets use `--clobber`).
+  Desktop and release helpers are `workflow_call`-only so they cannot race a
+  second release run.
+- **npm Trusted Publishing constraint.** npm validates the entry/calling
+  workflow filename. `publish-npm.yml` must remain the tag/dispatch entry that
+  runs the global `npm run release:npm` job. Do not rename it or move npm
+  publishing into a reusable helper called from `release.yml`. The publish job
+  runs on Node 24 with npm >= 11.5.1, overlays `release-npm*.mjs` and
+  `version-files.mjs` from the default branch on manual dispatch, and syncs
+  workspace versions from the tag with `scripts/bump.mjs` before `npm ci`.
+- **Desktop packaging and signing.** `apps/desktop/scripts/package.mjs` builds,
+  stages the self-contained CLI + dashboard runtime under
+  `apps/desktop/.packaging/resources/plexus` (copied to `<resources>/plexus`),
+  and invokes electron-builder with `--publish never`. Signing is conditional:
+  absent secrets produce ad-hoc (macOS) or unsigned (Windows) artifacts, while
+  complete Developer ID / notarization / Authenticode credentials enable real
+  signing; partial Apple credentials fail the build by design. Desktop artifacts
+  are checked per platform by `scripts/release-assets.mjs`.
+- **Versioning.** `scripts/version-files.mjs` is the single source of truth for
+  the versioned manifests (root, web, desktop, core, CLI) and internal exact
+  pins; `bump.mjs`, `release-commit.mjs`, and `release-npm.mjs` all read it.
+  Business-logic commits bump the patch version across the workspace.
+
+**Alternatives.**
+
+- **Keep ADR-008/ADR-011 guidance and update them in place.** Rejected: ADRs
+  are append-only history; a superseding record keeps the decision trail.
+- **Run E2E inside `npm run verify`.** Rejected: `release-npm.mjs` runs verify
+  in the npm publish job without Chromium/Xvfb, and Electron binary downloads
+  are skipped there; E2E is a separate gated job.
+- **Separate tag-triggered release workflows.** Rejected: duplicate tag runs
+  would race, publish twice, or bypass test/artifact gating. One orchestrator
+  with reusable helpers is easier to reason about.
+- **Always require signing secrets.** Rejected: releases must remain buildable
+  and launchable while credentials are not configured; signing is opt-in.
+
+**Consequences.** A release is slower (verify matrix + E2E + four desktop
+builds + publish + release) but fail-safe and idempotent. Windows remains
+advisory. Some coverage gaps are accepted and must be reported honestly:
+packaged-artifact launch smoke on all four targets, automated native tray
+driving, and full real-GitHub browser E2E are not automated yet.
+
+---
+
 ---
 
 ## 3. Refactor Sequencing
@@ -533,4 +625,4 @@ to avoid edit conflicts.
 ---
 
 *End of Architecture v1 draft. ADRs are append-only; the next change is
-ADR-012.*
+ADR-013.*

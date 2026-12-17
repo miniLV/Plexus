@@ -158,17 +158,7 @@ function printAgentResults(io: SkillsCommandIO, result: ApplySkillUpdateResult):
   }
 }
 
-function printUpdateResult(io: SkillsCommandIO, result: ApplySkillUpdateResult): void {
-  if (result.ok && result.updated) {
-    io.log(`  ${kleur.green("✓")} Updated ${result.id} (${shortCommit(result.commit)})`);
-    if (result.backup) io.log(`    backup: ${result.backup}`);
-    printAgentResults(io, result);
-    return;
-  }
-  if (result.ok) {
-    io.log(`  ${kleur.green("✓")} ${result.id} is already up to date`);
-    return;
-  }
+function printUpdateFailure(io: SkillsCommandIO, result: ApplySkillUpdateResult): void {
   io.log(`  ${kleur.red("✗")} ${result.id}: ${result.error ?? "update failed"}`);
   // A post-write sync failure still replaced the canonical bundle; report the
   // backup and per-agent outcome so the caller can see what changed and retry.
@@ -181,6 +171,20 @@ function printUpdateResult(io: SkillsCommandIO, result: ApplySkillUpdateResult):
   }
 }
 
+function printUpdateResult(io: SkillsCommandIO, result: ApplySkillUpdateResult): void {
+  if (result.ok && result.updated) {
+    io.log(`  ${kleur.green("✓")} Updated ${result.id} (${shortCommit(result.commit)})`);
+    if (result.backup) io.log(`    backup: ${result.backup}`);
+    printAgentResults(io, result);
+    return;
+  }
+  if (result.ok) {
+    io.log(`  ${kleur.green("✓")} ${result.id} is already up to date`);
+    return;
+  }
+  printUpdateFailure(io, result);
+}
+
 function printUpdateAll(io: SkillsCommandIO, result: ApplySkillUpdatesResult): void {
   for (const entry of result.results) {
     if (entry.ok && entry.updated) {
@@ -188,14 +192,7 @@ function printUpdateAll(io: SkillsCommandIO, result: ApplySkillUpdatesResult): v
     } else if (entry.ok) {
       io.log(`  ${kleur.green("✓")} ${entry.id} is already up to date`);
     } else {
-      io.log(`  ${kleur.red("✗")} ${entry.id}: ${entry.error ?? "update failed"}`);
-      if (entry.updated) {
-        if (entry.backup) io.log(`    backup: ${entry.backup}`);
-        printAgentResults(io, entry);
-      }
-      if (entry.code === "local-modified") {
-        io.log(`    ${kleur.yellow("hint")} Re-run with --force to overwrite local changes.`);
-      }
+      printUpdateFailure(io, entry);
     }
   }
   for (const skip of result.skipped) {

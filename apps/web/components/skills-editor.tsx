@@ -129,6 +129,7 @@ const COPY = {
     hintUntrackedNative: "Native-only — no market source recorded.",
     hintUntrackedNoSource: "No market source — install it from the Skill Market to enable updates.",
     hintCheckFailed: "Update status unavailable.",
+    httpStatusError: (status: number) => `Request failed (HTTP ${status}).`,
     update: "Update",
     updateConfirm: "Update…",
     reset: "Reset…",
@@ -179,7 +180,7 @@ const COPY = {
     detailsFsP3: "Every toggle takes a backup snapshot first.",
     detailsUpdatesSummary: "How do skill updates work?",
     detailsUpdatesP1:
-      "Only skills installed from the Skill Market record a GitHub source (repo, ref, commit, SKILL.md path) and a bundle fingerprint. Plexus compares the installed commit with the tracked branch and the current bundle with the recorded fingerprint.",
+      "Only skills installed from the Skill Market record a GitHub source (repo, ref, commit, SKILL.md path) and a bundle fingerprint. Plexus compares the installed commit with the tracked branch and the current bundle with the recorded fingerprint; when an install could not record a commit, it compares the upstream bundle contents instead of assuming an update.",
     detailsUpdatesP2:
       "An update downloads the recorded SKILL.md path from the resolved commit, validates it, replaces the whole Plexus bundle, snapshots the previous bundle and agent files under Backups, then syncs enabled agents.",
     detailsUpdatesP3:
@@ -251,6 +252,7 @@ const COPY = {
     hintUntrackedNative: "仅原生存在——没有市场来源记录。",
     hintUntrackedNoSource: "没有市场来源——从技能市场安装后才能更新。",
     hintCheckFailed: "无法获取更新状态。",
+    httpStatusError: (status: number) => `请求失败（HTTP ${status}）。`,
     update: "更新",
     updateConfirm: "更新…",
     reset: "重置…",
@@ -299,7 +301,7 @@ const COPY = {
     detailsFsP3: "每次勾选变化前都会先生成备份快照。",
     detailsUpdatesSummary: "技能更新是怎么工作的？",
     detailsUpdatesP1:
-      "只有从技能市场安装的技能才会记录 GitHub 来源（repo、ref、commit、SKILL.md 路径）和 bundle 指纹。Plexus 会对比已安装 commit 与跟踪分支，以及当前 bundle 与记录的指纹。",
+      "只有从技能市场安装的技能才会记录 GitHub 来源（repo、ref、commit、SKILL.md 路径）和 bundle 指纹。Plexus 会对比已安装 commit 与跟踪分支，以及当前 bundle 与记录的指纹；如果安装时没能记录 commit，则会对比上游 bundle 内容，而不是直接判定有更新。",
     detailsUpdatesP2:
       "更新时会从解析出的 commit 下载记录的 SKILL.md 路径，校验后整体替换 Plexus 里的 bundle，在「备份」中保存旧 bundle 和 Agent 文件快照，再同步到已启用的 Agent。",
     detailsUpdatesP3:
@@ -544,6 +546,7 @@ export function SkillsEditor({
 
   const checking = updateLookup.state === "loading";
   const updatesBusy = updating !== null;
+  const httpStatusError = copy.httpStatusError;
 
   const refreshChecks = useCallback(async () => {
     const requestId = ++checksRequestId.current;
@@ -559,7 +562,7 @@ export function SkillsEditor({
       if (!res.ok || !data || typeof data.error === "string" || !Array.isArray(data.skills)) {
         setUpdateLookup({
           state: "error",
-          message: typeof data?.error === "string" ? data.error : `HTTP ${res.status}`,
+          message: typeof data?.error === "string" ? data.error : httpStatusError(res.status),
         });
         return;
       }
@@ -575,7 +578,7 @@ export function SkillsEditor({
         message: err instanceof Error ? err.message : undefined,
       });
     }
-  }, []);
+  }, [httpStatusError]);
 
   useEffect(() => {
     void refreshChecks();
@@ -713,7 +716,7 @@ export function SkillsEditor({
         headers: { "content-type": "application/json" },
         body: JSON.stringify(plan.force ? { id: plan.id, force: true } : { id: plan.id }),
       });
-      const payload = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      const payload = await res.json().catch(() => ({ error: copy.httpStatusError(res.status) }));
       const outcome = parseSingleUpdateOutcome(payload, plan.id);
       setUpdateFeedback(buildSingleFeedback(outcome, label, copy));
       await Promise.all([reload(), refreshChecks()]);
@@ -741,12 +744,17 @@ export function SkillsEditor({
     setUpdateFeedback(null);
     setMsg(null);
     try {
+      // Force only the skills whose local edits the user explicitly confirmed;
+      // the API rejects a blanket `{ all: true, force: true }`, so a clean skill
+      // edited after the check still hits the local-modification guard.
       const res = await fetch("/api/skills/updates", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(plan.force ? { all: true, force: true } : { all: true }),
+        body: JSON.stringify(
+          plan.force ? { all: true, forceIds: plan.confirmationIds } : { all: true },
+        ),
       });
-      const payload = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      const payload = await res.json().catch(() => ({ error: copy.httpStatusError(res.status) }));
       const outcome = parseBatchUpdateOutcome(payload);
       setUpdateFeedback(buildBatchFeedback(outcome, copy));
       await Promise.all([reload(), refreshChecks()]);

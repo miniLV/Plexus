@@ -2,11 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { type BackupSnapshot, snapshotSkillUpdate } from "../backup/index.js";
+import { safeRemove } from "../store/fs-utils.js";
 import {
   type StagedSkillBundle,
   commitStagedSkillBundle,
   computeSkillBundleFingerprint,
-  parseSkillMarkdown,
   readSkills,
   resolveSkillSourceDir,
   stageSkillBundle,
@@ -14,13 +14,15 @@ import {
 import { runSync } from "../sync/index.js";
 import type { SkillDef, SkillSourceMetadata, SyncResult } from "../types.js";
 import { GitHubApiError } from "./github.js";
+import { parseSkillFile } from "./skill-file.js";
 import {
+  assertBundleContained,
   downloadRepoTarball,
   extractRepoArchive,
   fetchRepoMeta,
-  firstLine,
   parseRepoRef,
   requireCommitSha,
+  resolveContainedPath,
 } from "./source.js";
 
 export type SkillUpdateStatus =
@@ -114,8 +116,18 @@ export interface SkillUpdateSkip {
 }
 
 export interface ApplySkillUpdatesOptions {
-  /** Also overwrite locally modified skills (normally only the updater confirms this). */
+  /**
+   * Explicit CLI escape hatch: overwrite every locally modified skill.
+   * Browser/API callers should pass `forceIds` instead so only the skills whose
+   * modifications were explicitly confirmed can be replaced.
+   */
   force?: boolean;
+  /**
+   * Skill ids whose local modifications were explicitly confirmed for
+   * replacement. Any other locally modified skill stays protected, including
+   * one that looked clean at check time and was edited before the batch ran.
+   */
+  forceIds?: string[];
 }
 
 export interface ApplySkillUpdatesResult {
@@ -154,11 +166,10 @@ function repoNotFoundMessage(repo: string): string {
   return `Source repository "${repo}" was not found on GitHub. It may have been deleted, renamed, or made private.`;
 }
 
-function wrapUpstreamError(err: unknown, repo: string, action: "check" | "update"): UpstreamError {
+function wrapUpstreamError(err: unknown, repo: string): UpstreamError {
   if (err instanceof UpstreamError) return err;
-  const prefix = action === "check" ? "Could not check" : "Could not update";
   const message = err instanceof Error ? err.message : String(err);
-  return new UpstreamError("upstream-error", `${prefix} ${repo}: ${message}`);
+  return new UpstreamError("upstream-error", `Could not check ${repo}: ${message}`);
 }
 
 /**
@@ -191,7 +202,7 @@ async function resolveUpstream(source: SkillSourceMetadata): Promise<ResolvedUps
       if (githubErrorStatus(err) === 404) {
         throw new UpstreamError("source-not-found", repoNotFoundMessage(source.repo));
       }
-      throw wrapUpstreamError(err, source.repo, "check");
+      throw wrapUpstreamError(err, source.repo);
     }
   }
 
@@ -207,14 +218,14 @@ async function resolveUpstream(source: SkillSourceMetadata): Promise<ResolvedUps
         if (githubErrorStatus(metaErr) === 404) {
           throw new UpstreamError("source-not-found", repoNotFoundMessage(source.repo));
         }
-        throw wrapUpstreamError(metaErr, source.repo, "check");
+        throw wrapUpstreamError(metaErr, source.repo);
       }
       throw new UpstreamError(
         "source-not-found",
         `Could not resolve ref "${ref}" in source repository "${source.repo}". The branch or tag may have been deleted.`,
       );
     }
-    throw wrapUpstreamError(err, source.repo, "check");
+    throw wrapUpstreamError(err, source.repo);
   }
 }
 
@@ -271,7 +282,6 @@ interface SkillEvaluation {
   skill: SkillDef;
   check: SkillUpdateCheck;
   upstream?: ResolvedUpstream;
-  localFingerprint?: string;
 }
 
 async function evaluateSkill(skill: SkillDef): Promise<SkillEvaluation> {
@@ -319,14 +329,43 @@ async function evaluateSkill(skill: SkillDef): Promise<SkillEvaluation> {
   if (!pathCheck.ok) {
     return {
       skill,
-      localFingerprint: currentFingerprint,
       check: { ...localCheck, status: "error", code: "invalid-source", error: pathCheck.error },
     };
   }
 
   try {
     const upstream = await resolveUpstream(source);
-    const updateAvailable = !source.commit || source.commit !== upstream.commit;
+    let updateAvailable: boolean;
+    if (source.commit) {
+      updateAvailable = source.commit !== upstream.commit;
+    } else {
+      // Install records the commit best-effort. Without it, compare the staged
+      // upstream bundle with the installed fingerprint instead of assuming a
+      // clean skill has an update merely because commit metadata is missing.
+      const prepared = await prepareUpstreamBundle(
+        skill,
+        source,
+        upstream,
+        pathCheck.relativePath,
+        currentFingerprint,
+      );
+      if (!prepared.ok) {
+        return {
+          skill,
+          check: {
+            ...localCheck,
+            status: "error",
+            code: prepared.code ?? "upstream-error",
+            error: prepared.error ?? `Could not check "${skill.id}" for updates.`,
+          },
+        };
+      }
+      try {
+        updateAvailable = prepared.staged.fingerprint !== source.fingerprint;
+      } finally {
+        await prepared.cleanup();
+      }
+    }
     const status: SkillUpdateStatus = localModified
       ? "modified"
       : updateAvailable
@@ -335,7 +374,6 @@ async function evaluateSkill(skill: SkillDef): Promise<SkillEvaluation> {
     return {
       skill,
       upstream,
-      localFingerprint: currentFingerprint,
       check: {
         ...localCheck,
         status,
@@ -345,10 +383,9 @@ async function evaluateSkill(skill: SkillDef): Promise<SkillEvaluation> {
       },
     };
   } catch (err) {
-    const upstreamError = wrapUpstreamError(err, source.repo, "check");
+    const upstreamError = wrapUpstreamError(err, source.repo);
     return {
       skill,
-      localFingerprint: currentFingerprint,
       check: {
         ...localCheck,
         status: "error",
@@ -395,34 +432,38 @@ function localModifiedMessage(id: string): string {
   return `Skill "${id}" has local modifications and was not overwritten. Pass force to replace local changes with the upstream revision.`;
 }
 
+type LocalBundleState =
+  | { status: "clean"; fingerprint: string }
+  | { status: "modified"; fingerprint: string }
+  | { status: "error"; error: string };
+
+/** Compare a skill's on-disk bundle with the fingerprint recorded at install/update time. */
+async function inspectLocalBundle(
+  skill: SkillDef,
+  expectedFingerprint: string,
+): Promise<LocalBundleState> {
+  const local = await fingerprintCanonical(skill);
+  if (local.error || !local.fingerprint) {
+    return {
+      status: "error",
+      error: `Could not read the canonical bundle for "${skill.id}": ${local.error ?? "unknown error"}`,
+    };
+  }
+  if (local.fingerprint !== expectedFingerprint) {
+    return { status: "modified", fingerprint: local.fingerprint };
+  }
+  return { status: "clean", fingerprint: local.fingerprint };
+}
+
+type FailedSkillUpdateResult = ApplySkillUpdateResult & { ok: false };
+
 function failureResult(
   id: string,
   code: SkillUpdateErrorCode,
   error: string,
-  extra?: Partial<ApplySkillUpdateResult>,
-): ApplySkillUpdateResult {
+  extra?: Partial<Omit<ApplySkillUpdateResult, "ok" | "id">>,
+): FailedSkillUpdateResult {
   return { ok: false, id, updated: false, ...extra, code, error };
-}
-
-interface ParsedUpstreamSkill {
-  frontmatter: Record<string, unknown>;
-  body: string;
-  name: string;
-  description?: string;
-}
-
-function parseUpstreamSkill(raw: string): ParsedUpstreamSkill | { error: string } {
-  if (!raw.trim()) return { error: "file is empty" };
-  const { frontmatter, body } = parseSkillMarkdown(raw);
-  if (Object.keys(frontmatter).length === 0) return { error: "missing YAML frontmatter" };
-  const name = firstLine(frontmatter.name);
-  if (!name) return { error: "frontmatter is missing a non-empty name" };
-  return {
-    frontmatter,
-    body,
-    name,
-    description: firstLine(frontmatter.description),
-  };
 }
 
 function resolveExtractedSkillPath(extractDir: string, relativePath: string): string | null {
@@ -430,6 +471,184 @@ function resolveExtractedSkillPath(extractDir: string, relativePath: string): st
   const rel = path.relative(extractDir, candidate);
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
   return candidate;
+}
+
+interface PreparedUpstream {
+  ok: true;
+  staged: StagedSkillBundle;
+  cleanup: () => Promise<void>;
+}
+
+/**
+ * Download the upstream revision, validate the recorded SKILL.md and stage a
+ * replacement bundle without touching the canonical store.
+ *
+ * Shared by update checks (when no install commit was recorded, so upstream
+ * content must be compared against the installed fingerprint) and apply. The
+ * returned `cleanup()` removes the temp extraction and any staged bundle.
+ */
+async function prepareUpstreamBundle(
+  skill: SkillDef,
+  source: SkillSourceMetadata,
+  upstream: ResolvedUpstream,
+  relativePath: string,
+  currentFingerprint: string | undefined,
+): Promise<PreparedUpstream | FailedSkillUpdateResult> {
+  const fail = (code: SkillUpdateErrorCode, error: string): FailedSkillUpdateResult =>
+    failureResult(skill.id, code, error, { previousFingerprint: currentFingerprint });
+
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-skill-update-"));
+  let staged: StagedSkillBundle | undefined;
+  const cleanup = async (): Promise<void> => {
+    if (staged) await safeRemove(staged.dir).catch(() => undefined);
+    await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+  };
+
+  try {
+    const tarball = path.join(tmpRoot, "repo.tar.gz");
+    const extractDir = path.join(tmpRoot, "repo");
+    try {
+      await fs.mkdir(extractDir, { recursive: true });
+      await downloadRepoTarball(upstream.owner, upstream.repo, upstream.commit, tarball);
+      await extractRepoArchive(tarball, extractDir);
+    } catch (err) {
+      await cleanup();
+      return fail(
+        "upstream-error",
+        `Could not download ${source.repo}@${upstream.commit}: ${(err as Error).message}`,
+      );
+    }
+
+    const candidate = resolveExtractedSkillPath(extractDir, relativePath);
+    if (!candidate) {
+      await cleanup();
+      return fail(
+        "invalid-source",
+        `Recorded source path "${relativePath}" escapes the downloaded repository.`,
+      );
+    }
+
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(candidate);
+    } catch {
+      await cleanup();
+      return fail(
+        "missing-skill-file",
+        `SKILL.md was not found at "${relativePath}" in ${source.repo}@${upstream.commit}.`,
+      );
+    }
+    if (!stat.isFile()) {
+      await cleanup();
+      return fail(
+        "missing-skill-file",
+        `Recorded source path "${relativePath}" in ${source.repo}@${upstream.commit} is not a regular SKILL.md file.`,
+      );
+    }
+
+    // The lexical check above is not enough: a tarball can contain a
+    // symlinked parent directory, so the selected file or its sibling
+    // resources may resolve outside the extracted tree.
+    let realCandidate: string;
+    let realSkillDir: string;
+    try {
+      const extractRoot = await fs.realpath(extractDir);
+      realCandidate = await resolveContainedPath(extractRoot, candidate, relativePath);
+      realSkillDir = path.dirname(realCandidate);
+      await resolveContainedPath(extractRoot, realSkillDir, relativePath);
+      await assertBundleContained(realSkillDir, extractRoot, relativePath);
+    } catch (err) {
+      await cleanup();
+      return fail("invalid-source", (err as Error).message);
+    }
+
+    let raw: string;
+    try {
+      raw = await fs.readFile(realCandidate, "utf8");
+    } catch (err) {
+      await cleanup();
+      return fail(
+        "missing-skill-file",
+        `Could not read SKILL.md at "${relativePath}" in ${source.repo}@${upstream.commit}: ${(err as Error).message}`,
+      );
+    }
+
+    const parsed = parseSkillFile(raw);
+    if ("error" in parsed) {
+      await cleanup();
+      return fail(
+        "invalid-skill-file",
+        `SKILL.md at "${relativePath}" in ${source.repo}@${upstream.commit} is invalid: ${parsed.error}.`,
+      );
+    }
+
+    const nextSkill: SkillDef = {
+      id: skill.id,
+      name: parsed.name,
+      description: parsed.description,
+      body: parsed.body,
+      frontmatter: parsed.frontmatter,
+      layer: "personal",
+      // Preserve the user's per-agent enablement while replacing the bundle.
+      enabledAgents: skill.enabledAgents,
+    };
+    const baseSource: Omit<SkillSourceMetadata, "fingerprint"> = {
+      provider: source.provider,
+      repo: source.repo,
+      ref: upstream.ref,
+      commit: upstream.commit,
+      path: relativePath,
+      installedAt: new Date().toISOString(),
+    };
+
+    let prepared: StagedSkillBundle;
+    try {
+      prepared = await stageSkillBundle(nextSkill, realSkillDir, baseSource);
+    } catch (err) {
+      await cleanup();
+      return fail(
+        "store-error",
+        `Could not prepare the updated bundle for "${skill.id}": ${(err as Error).message}`,
+      );
+    }
+    staged = prepared;
+
+    return {
+      ok: true,
+      staged: prepared,
+      cleanup: async () => {
+        await safeRemove(prepared.dir).catch(() => undefined);
+        await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+      },
+    };
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+}
+
+function syncFailureResult(
+  skill: SkillDef,
+  upstream: ResolvedUpstream,
+  staged: StagedSkillBundle,
+  check: SkillUpdateCheck,
+  backup: BackupSnapshot,
+  error: string,
+  results?: SyncResult[],
+): ApplySkillUpdateResult {
+  return {
+    ok: false,
+    id: skill.id,
+    updated: true,
+    source: staged.source,
+    previousFingerprint: check.currentFingerprint,
+    fingerprint: staged.fingerprint,
+    commit: upstream.commit,
+    backup: backup.dir,
+    ...(results ? { results } : {}),
+    code: "sync-failed",
+    error,
+  };
 }
 
 /**
@@ -485,105 +704,17 @@ async function applyUpdateFromEvaluation(
   const pathCheck = validateRecordedSkillPath(source.path, skill.id);
   if (!pathCheck.ok) return failureResult(skill.id, "invalid-source", pathCheck.error);
 
-  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-skill-update-"));
+  const prepared = await prepareUpstreamBundle(
+    skill,
+    source,
+    upstream,
+    pathCheck.relativePath,
+    check.currentFingerprint,
+  );
+  if (!prepared.ok) return prepared;
+
   try {
-    const tarball = path.join(tmpRoot, "repo.tar.gz");
-    const extractDir = path.join(tmpRoot, "repo");
-    try {
-      await fs.mkdir(extractDir, { recursive: true });
-      await downloadRepoTarball(upstream.owner, upstream.repo, upstream.commit, tarball);
-      await extractRepoArchive(tarball, extractDir);
-    } catch (err) {
-      return failureResult(
-        skill.id,
-        "upstream-error",
-        `Could not download ${source.repo}@${upstream.commit}: ${(err as Error).message}`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-
-    const candidate = resolveExtractedSkillPath(extractDir, pathCheck.relativePath);
-    if (!candidate) {
-      return failureResult(
-        skill.id,
-        "invalid-source",
-        `Recorded source path "${pathCheck.relativePath}" escapes the downloaded repository.`,
-      );
-    }
-
-    let stat: Awaited<ReturnType<typeof fs.lstat>>;
-    try {
-      stat = await fs.lstat(candidate);
-    } catch {
-      return failureResult(
-        skill.id,
-        "missing-skill-file",
-        `SKILL.md was not found at "${pathCheck.relativePath}" in ${source.repo}@${upstream.commit}.`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-    if (!stat.isFile()) {
-      return failureResult(
-        skill.id,
-        "missing-skill-file",
-        `Recorded source path "${pathCheck.relativePath}" in ${source.repo}@${upstream.commit} is not a regular SKILL.md file.`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-
-    let raw: string;
-    try {
-      raw = await fs.readFile(candidate, "utf8");
-    } catch (err) {
-      return failureResult(
-        skill.id,
-        "missing-skill-file",
-        `Could not read SKILL.md at "${pathCheck.relativePath}" in ${source.repo}@${upstream.commit}: ${(err as Error).message}`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-
-    const parsed = parseUpstreamSkill(raw);
-    if ("error" in parsed) {
-      return failureResult(
-        skill.id,
-        "invalid-skill-file",
-        `SKILL.md at "${pathCheck.relativePath}" in ${source.repo}@${upstream.commit} is invalid: ${parsed.error}.`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-
-    const nextSkill: SkillDef = {
-      id: skill.id,
-      name: parsed.name,
-      description: parsed.description,
-      body: parsed.body,
-      frontmatter: parsed.frontmatter,
-      layer: "personal",
-      // Preserve the user's per-agent enablement while replacing the bundle.
-      enabledAgents: skill.enabledAgents,
-    };
-    const baseSource: Omit<SkillSourceMetadata, "fingerprint"> = {
-      provider: source.provider,
-      repo: source.repo,
-      ref: upstream.ref,
-      commit: upstream.commit,
-      path: pathCheck.relativePath,
-      installedAt: new Date().toISOString(),
-    };
-
-    let staged: StagedSkillBundle;
-    try {
-      staged = await stageSkillBundle(nextSkill, path.dirname(candidate), baseSource);
-    } catch (err) {
-      return failureResult(
-        skill.id,
-        "store-error",
-        `Could not prepare the updated bundle for "${skill.id}": ${(err as Error).message}`,
-        { previousFingerprint: check.currentFingerprint },
-      );
-    }
-
+    const { staged } = prepared;
     let backup: BackupSnapshot;
     try {
       backup = await snapshotSkillUpdate({
@@ -592,7 +723,6 @@ async function applyUpdateFromEvaluation(
         reason: `update skill ${skill.id}`,
       });
     } catch (err) {
-      await fs.rm(staged.dir, { recursive: true, force: true }).catch(() => undefined);
       return failureResult(
         skill.id,
         "store-error",
@@ -621,37 +751,29 @@ async function applyUpdateFromEvaluation(
       // sync path (documented in CLAUDE.md 4.9).
       syncResults = (await runSync()).results;
     } catch (err) {
-      return {
-        ok: false,
-        id: skill.id,
-        updated: true,
-        source: staged.source,
-        previousFingerprint: check.currentFingerprint,
-        fingerprint: staged.fingerprint,
-        commit: upstream.commit,
-        backup: backup.dir,
-        code: "sync-failed",
-        error: `Updated the skill in the Plexus store, but syncing agents failed: ${(err as Error).message}`,
-      };
+      return syncFailureResult(
+        skill,
+        upstream,
+        staged,
+        check,
+        backup,
+        `Updated the skill in the Plexus store, but syncing agents failed: ${(err as Error).message}`,
+      );
     }
 
     const syncErrors = syncResults.flatMap((result) =>
       result.errors.map((message) => `${result.agent}: ${message}`),
     );
     if (syncErrors.length > 0) {
-      return {
-        ok: false,
-        id: skill.id,
-        updated: true,
-        source: staged.source,
-        previousFingerprint: check.currentFingerprint,
-        fingerprint: staged.fingerprint,
-        commit: upstream.commit,
-        backup: backup.dir,
-        results: syncResults,
-        code: "sync-failed",
-        error: `Updated the skill in the Plexus store, but syncing some agents failed: ${syncErrors.join("; ")}`,
-      };
+      return syncFailureResult(
+        skill,
+        upstream,
+        staged,
+        check,
+        backup,
+        `Updated the skill in the Plexus store, but syncing some agents failed: ${syncErrors.join("; ")}`,
+        syncResults,
+      );
     }
 
     return {
@@ -666,7 +788,7 @@ async function applyUpdateFromEvaluation(
       results: syncResults,
     };
   } finally {
-    await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+    await prepared.cleanup();
   }
 }
 
@@ -701,15 +823,11 @@ export async function applySkillUpdate(
 
   // Refuse local edits before doing any network work when force is not set.
   if (!force) {
-    const local = await fingerprintCanonical(skill);
-    if (local.error || !local.fingerprint) {
-      return failureResult(
-        id,
-        "store-error",
-        `Could not read the canonical bundle for "${id}": ${local.error ?? "unknown error"}`,
-      );
+    const local = await inspectLocalBundle(skill, skill.source.fingerprint);
+    if (local.status === "error") {
+      return failureResult(id, "store-error", local.error);
     }
-    if (local.fingerprint !== skill.source.fingerprint) {
+    if (local.status === "modified") {
       return failureResult(id, "local-modified", localModifiedMessage(id), {
         previousFingerprint: local.fingerprint,
       });
@@ -731,7 +849,8 @@ export async function applySkillUpdate(
 export async function applySkillUpdates(
   options: ApplySkillUpdatesOptions = {},
 ): Promise<ApplySkillUpdatesResult> {
-  const force = options.force === true;
+  const forceAll = options.force === true;
+  const confirmedForceIds = new Set(options.forceIds ?? []);
   const skills = (await readSkills("personal")).sort((a, b) => a.id.localeCompare(b.id));
   const results: ApplySkillUpdateResult[] = [];
   const skipped: SkillUpdateSkip[] = [];
@@ -747,19 +866,17 @@ export async function applySkillUpdates(
       continue;
     }
 
+    // Force is scoped per skill unless the CLI explicitly passed `force: true`,
+    // so a stale "Update all" confirmation cannot overwrite edits to clean
+    // skills that happened after the check.
+    const force = forceAll || confirmedForceIds.has(skill.id);
     if (!force) {
-      const local = await fingerprintCanonical(skill);
-      if (local.error || !local.fingerprint) {
-        results.push(
-          failureResult(
-            skill.id,
-            "store-error",
-            `Could not read the canonical bundle for "${skill.id}": ${local.error ?? "unknown error"}`,
-          ),
-        );
+      const local = await inspectLocalBundle(skill, skill.source.fingerprint);
+      if (local.status === "error") {
+        results.push(failureResult(skill.id, "store-error", local.error));
         continue;
       }
-      if (local.fingerprint !== skill.source.fingerprint) {
+      if (local.status === "modified") {
         skipped.push({
           id: skill.id,
           name: skill.name,

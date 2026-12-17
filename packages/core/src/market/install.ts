@@ -6,21 +6,22 @@ import { ensureDir } from "../store/fs-utils.js";
 import { ALL_AGENTS } from "../store/paths.js";
 import {
   computeSkillBundleFingerprint,
-  parseSkillMarkdown,
   resolveSkillSourceDir,
   writeSkillBundle,
   writeSkillSourceMetadata,
 } from "../store/skills.js";
 import { runSync } from "../sync/index.js";
 import type { SkillDef, SkillSourceMetadata } from "../types.js";
+import { parseSkillFile } from "./skill-file.js";
 import {
   type RepoMeta,
+  assertBundleContained,
   downloadRepoTarball,
   extractRepoArchive,
   fetchRepoMeta,
-  firstLine,
   parseRepoRef,
   resolveCommitSha,
+  resolveContainedPath,
 } from "./source.js";
 
 export interface InstallMarketResult {
@@ -29,7 +30,7 @@ export interface InstallMarketResult {
   repo?: string;
   /** Skill id written into the personal store. */
   id?: string;
-  /** Display name resolved from SKILL.md frontmatter (falls back to repo). */
+  /** Display name resolved from SKILL.md frontmatter. */
   name?: string;
   /** Set when the same skill id already existed and was overwritten. */
   updated?: boolean;
@@ -124,12 +125,52 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
       ? rootSkill
       : skillFiles.sort((a, b) => a.split(path.sep).length - b.split(path.sep).length)[0];
 
-    const raw = await fs.readFile(chosen, "utf8");
-    const { frontmatter, body } = parseSkillMarkdown(raw);
+    const relativeSkillPath = path.relative(extractDir, chosen).split(path.sep).join("/");
+    let chosenStat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      chosenStat = await fs.lstat(chosen);
+    } catch {
+      return {
+        ok: false,
+        repo: `${owner}/${repo}`,
+        error: `SKILL.md was not found at "${relativeSkillPath}" in ${owner}/${repo}.`,
+      };
+    }
+    if (!chosenStat.isFile()) {
+      return {
+        ok: false,
+        repo: `${owner}/${repo}`,
+        error: `SKILL.md at "${relativeSkillPath}" in ${owner}/${repo} is not a regular file.`,
+      };
+    }
 
+    // Containment: a tarball can smuggle symlinks that make the selected
+    // SKILL.md or its sibling resources resolve outside the extraction root.
+    // Assert the real paths stay inside before reading or copying anything.
+    const extractRoot = await fs.realpath(extractDir);
+    let realChosen: string;
+    let realSkillDir: string;
+    try {
+      realChosen = await resolveContainedPath(extractRoot, chosen, relativeSkillPath);
+      realSkillDir = path.dirname(realChosen);
+      await resolveContainedPath(extractRoot, realSkillDir, relativeSkillPath);
+      await assertBundleContained(realSkillDir, extractRoot, relativeSkillPath);
+    } catch (err) {
+      return { ok: false, repo: `${owner}/${repo}`, error: (err as Error).message };
+    }
+
+    const raw = await fs.readFile(realChosen, "utf8");
+    const parsedSkill = parseSkillFile(raw);
+    if ("error" in parsedSkill) {
+      return {
+        ok: false,
+        repo: `${owner}/${repo}`,
+        error: `SKILL.md at "${relativeSkillPath}" in ${owner}/${repo} is invalid: ${parsedSkill.error}.`,
+      };
+    }
+
+    const { frontmatter, body, name, description } = parsedSkill;
     const id = repoToSkillId(repo);
-    const name = firstLine(frontmatter.name) ?? repo;
-    const description = firstLine(frontmatter.description);
 
     const skill: SkillDef = {
       id,
@@ -142,11 +183,10 @@ export async function installMarketSkill(ref: string): Promise<InstallMarketResu
     };
 
     // writeSkillBundle copies SKILL.md plus sibling resources into the store.
-    await writeSkillBundle(skill, path.dirname(chosen));
+    await writeSkillBundle(skill, realSkillDir);
 
     // Record provenance after the canonical bundle is in place so the
     // fingerprint covers exactly what the store holds.
-    const relativeSkillPath = path.relative(extractDir, chosen).split(path.sep).join("/");
     const fingerprint = await computeSkillBundleFingerprint(resolveSkillSourceDir("personal", id));
     const source: SkillSourceMetadata = {
       provider: "github",
