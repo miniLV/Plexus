@@ -4,6 +4,7 @@ import {
   canReuseLocalElectronDist,
   createBuilderConfig,
   resolveSigningPlan,
+  sanitizeBuilderEnvironment,
 } from "../src/packaging.js";
 
 const MAC_SIGNING = { CSC_LINK: "base64-cert", CSC_KEY_PASSWORD: "cert-password" };
@@ -137,6 +138,47 @@ describe("resolveSigningPlan", () => {
 
     const mac = resolveSigningPlan({ CSC_KEY_PASSWORD: "pw" });
     expect(mac.warnings.join("\n")).toMatch(/CSC_KEY_PASSWORD[\s\S]*CSC_LINK/);
+  });
+});
+
+describe("sanitizeBuilderEnvironment", () => {
+  it("removes empty signing values that electron-builder would read as credentials", () => {
+    const env = sanitizeBuilderEnvironment({
+      CSC_LINK: "",
+      CSC_KEY_PASSWORD: "   ",
+      CSC_NAME: "",
+      CSC_KEYCHAIN: "",
+      CSC_IDENTITY_AUTO_DISCOVERY: "",
+      APPLE_ID: "",
+      APPLE_APP_SPECIFIC_PASSWORD: " ",
+      APPLE_TEAM_ID: "",
+      APPLE_API_KEY: "",
+      APPLE_API_KEY_ID: "",
+      APPLE_API_ISSUER: "",
+      APPLE_KEYCHAIN_PROFILE: "",
+      APPLE_KEYCHAIN: "",
+      WIN_CSC_LINK: "",
+      WIN_CSC_KEY_PASSWORD: "",
+      PATH: "/usr/bin",
+    });
+    expect(env).toEqual({ PATH: "/usr/bin" });
+  });
+
+  it("keeps configured signing credentials and unrelated variables", () => {
+    const env = sanitizeBuilderEnvironment({
+      CSC_LINK: "base64-cert",
+      CSC_KEY_PASSWORD: "cert-password",
+      CSC_NAME: "Developer ID Application: Plexus",
+      APPLE_ID: "dev@example.com",
+      PATH: "/usr/bin",
+    });
+    expect(env).toEqual({
+      CSC_LINK: "base64-cert",
+      CSC_KEY_PASSWORD: "cert-password",
+      CSC_NAME: "Developer ID Application: Plexus",
+      APPLE_ID: "dev@example.com",
+      PATH: "/usr/bin",
+    });
   });
 });
 

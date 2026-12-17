@@ -140,6 +140,7 @@ async function main() {
     createBuilderConfig,
     PackagingConfigError,
     resolveSigningPlan,
+    sanitizeBuilderEnvironment,
   } = await import("../dist/packaging.js");
   const { stageDesktopRuntime } = await import("../dist/staging.js");
 
@@ -204,13 +205,16 @@ async function main() {
   }
 
   log(`running electron-builder ${[...forwardedArgs, "--publish", "never"].join(" ")}`);
+  // Unset secrets arrive as empty strings in CI; electron-builder would treat
+  // them as signing credentials, so hand it only genuinely configured values.
+  const builderEnv = sanitizeBuilderEnvironment(process.env);
   const result = spawnSync(
     process.execPath,
     [builderCli, "--config", configPath, ...forwardedArgs, "--publish", "never"],
     {
       cwd: appDir,
       stdio: "inherit",
-      env: process.env,
+      env: builderEnv,
     },
   );
   if (result.error) fail(`could not run electron-builder: ${result.error.message}`);

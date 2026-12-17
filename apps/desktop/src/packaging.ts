@@ -45,6 +45,43 @@ function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
   return value ? value : undefined;
 }
 
+const BUILDER_SIGNING_ENV_KEYS = [
+  "CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "CSC_NAME",
+  "CSC_KEYCHAIN",
+  "CSC_IDENTITY_AUTO_DISCOVERY",
+  "APPLE_ID",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+  "APPLE_TEAM_ID",
+  "APPLE_API_KEY",
+  "APPLE_API_KEY_ID",
+  "APPLE_API_ISSUER",
+  "APPLE_KEYCHAIN_PROFILE",
+  "APPLE_KEYCHAIN",
+  "WIN_CSC_LINK",
+  "WIN_CSC_KEY_PASSWORD",
+] as const;
+
+/**
+ * electron-builder reads signing credentials directly from the process env,
+ * unlike `resolveSigningPlan()` which treats empty/whitespace values as unset.
+ * GitHub Actions exposes unset secrets as empty strings, and electron-builder
+ * interprets an empty `CSC_LINK` as a certificate path ("<project> not a
+ * file") instead of "no credentials". Strip those empty signing values for the
+ * child process so an unconfigured release stays ad-hoc/unsigned.
+ */
+export function sanitizeBuilderEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const sanitized = { ...env };
+  for (const key of BUILDER_SIGNING_ENV_KEYS) {
+    const value = sanitized[key];
+    if (value !== undefined && value.trim() === "") {
+      delete sanitized[key];
+    }
+  }
+  return sanitized;
+}
+
 function missingVars(
   env: NodeJS.ProcessEnv,
   group: readonly string[],
