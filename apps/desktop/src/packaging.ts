@@ -1,36 +1,26 @@
-import type { Configuration } from "electron-builder";
-
-/** Reverse-DNS app id shared by the macOS bundle and Windows installer. */
-export const APP_ID = "com.minilv.plexus";
-export const PRODUCT_NAME = "Plexus";
-export const APP_COPYRIGHT = "Copyright © Plexus contributors";
-export const LINUX_MAINTAINER = "Plexus contributors <miniLV@users.noreply.github.com>";
-export const LINUX_SYNOPSIS = "Local dashboard for managing AI agent configuration";
-export const LINUX_DESCRIPTION =
-  "Plexus is a local-first dashboard that keeps Claude Code, Cursor, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, and OpenCode rules, MCP servers, and skills in sync.";
-
 /**
- * Staging root copied into Electron's resources directory. It must contain
- * only the `plexus/` runtime directory: electron-builder's file copier skips a
- * root-level `node_modules`, so the runtime cannot be copied directly from
- * the project root.
+ * Tauri packaging configuration, version/contract validation, and build-arg
+ * planning for the desktop release scripts.
+ *
+ * The Rust shell owns `src-tauri/**`; packaging validates the contract it
+ * depends on (`externalBin: ["binaries/node"]`,
+ * `resources: {"resources/plexus": "plexus"}`) so drift fails with an
+ * actionable message before spending time on staging or a Tauri build.
  */
-export const DEFAULT_RUNTIME_SOURCE_DIR = ".packaging/resources";
-/** Staged CLI + dashboard runtime copied to `<resources>/plexus`. */
-export const DEFAULT_STAGE_DIR = ".packaging/resources/plexus";
-/** Directory electron-builder writes installers/archives into. */
-export const DEFAULT_RELEASE_DIR = "release";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import type { DesktopTarget } from "./targets.js";
 
-export type MacSigningMode = "signed" | "ad-hoc" | "none";
-export type MacNotarizationMethod = "apple-id" | "api-key" | "keychain-profile";
+export const TAURI_DIR_NAME = "src-tauri";
+export const TAURI_CONFIG_RELATIVE_PATH = "src-tauri/tauri.conf.json";
+export const RELEASE_DIR_NAME = "release";
 
-export interface SigningPlan {
-  /** How macOS app bundles are signed. */
-  macSigning: MacSigningMode;
-  macNotarization: boolean;
-  macNotarizationMethod: MacNotarizationMethod | null;
-  windowsSigning: boolean;
-  warnings: string[];
+export class TauriConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TauriConfigError";
+  }
 }
 
 export class PackagingConfigError extends Error {
@@ -40,40 +30,469 @@ export class PackagingConfigError extends Error {
   }
 }
 
-function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
-  const value = env[key]?.trim();
-  return value ? value : undefined;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const BUILDER_SIGNING_ENV_KEYS = [
-  "CSC_LINK",
-  "CSC_KEY_PASSWORD",
-  "CSC_NAME",
-  "CSC_KEYCHAIN",
-  "CSC_IDENTITY_AUTO_DISCOVERY",
-  "APPLE_ID",
-  "APPLE_APP_SPECIFIC_PASSWORD",
-  "APPLE_TEAM_ID",
-  "APPLE_API_KEY",
-  "APPLE_API_KEY_ID",
-  "APPLE_API_ISSUER",
-  "APPLE_KEYCHAIN_PROFILE",
-  "APPLE_KEYCHAIN",
-  "WIN_CSC_LINK",
-  "WIN_CSC_KEY_PASSWORD",
-] as const;
+function readJsonObject(filePath: string, label: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new TauriConfigError(`Could not read ${label} at ${filePath}: ${detail}`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new TauriConfigError(`Could not parse ${label} at ${filePath}: ${detail}`);
+  }
+  if (!isRecord(value)) {
+    throw new TauriConfigError(`${label} at ${filePath} must contain a JSON object.`);
+  }
+  return value;
+}
+
+function normalizeRelativePath(value: string): string {
+  let normalized = value.trim().replace(/\\/g, "/");
+  while (normalized.startsWith("./")) normalized = normalized.slice(2);
+  while (normalized.length > 1 && normalized.endsWith("/")) normalized = normalized.slice(0, -1);
+  return normalized;
+}
+
+export interface TauriResourcesConfig {
+  /** Normalized source → destination map for `bundle.resources` object form. */
+  map: Record<string, string>;
+  /** Normalized entries when `bundle.resources` uses the list form. */
+  list: string[];
+  raw: unknown;
+}
+
+export interface TauriConfigInfo {
+  configPath: string;
+  tauriDir: string;
+  productName: string;
+  mainBinaryName: string;
+  identifier: string | null;
+  /** Raw `version` value from `tauri.conf.json` (semver or package.json path). */
+  versionSpec: string | null;
+  /** Resolved semver, or null when Tauri falls back to `Cargo.toml`. */
+  versionLiteral: string | null;
+  externalBin: string[];
+  resources: TauriResourcesConfig;
+  bundleActive: boolean | null;
+  macSigningIdentity: string | null;
+  /** Raw `bundle.macOS.entitlements` value, or null when unset. */
+  macEntitlements: string | null;
+  /** Resolved `bundle.macOS.entitlements` path, or null when unset. */
+  macEntitlementsPath: string | null;
+  /** `bundle.macOS.hardenedRuntime`, or null when unset (Tauri defaults to true). */
+  macHardenedRuntime: boolean | null;
+  raw: Record<string, unknown>;
+}
+
+function normalizeResources(raw: unknown): TauriResourcesConfig {
+  if (isRecord(raw)) {
+    const map: Record<string, string> = {};
+    for (const [source, destination] of Object.entries(raw)) {
+      if (typeof destination !== "string") continue;
+      map[normalizeRelativePath(source)] = normalizeRelativePath(destination);
+    }
+    return { map, list: Object.keys(map), raw };
+  }
+  if (Array.isArray(raw)) {
+    const list = raw
+      .filter((entry): entry is string => typeof entry === "string")
+      .map(normalizeRelativePath);
+    return { map: {}, list, raw };
+  }
+  if (typeof raw === "string") {
+    const list = [normalizeRelativePath(raw)];
+    return { map: {}, list, raw };
+  }
+  return { map: {}, list: [], raw };
+}
 
 /**
- * electron-builder reads signing credentials directly from the process env,
- * unlike `resolveSigningPlan()` which treats empty/whitespace values as unset.
- * GitHub Actions exposes unset secrets as empty strings, and electron-builder
- * interprets an empty `CSC_LINK` as a certificate path ("<project> not a
- * file") instead of "no credentials". Strip those empty signing values for the
- * child process so an unconfigured release stays ad-hoc/unsigned.
+ * Read `src-tauri/tauri.conf.json`, resolving a package.json `version` path
+ * (the config uses `"version": "../package.json"` so release bumps stay in one
+ * place).
  */
-export function sanitizeBuilderEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const sanitized = { ...env };
-  for (const key of BUILDER_SIGNING_ENV_KEYS) {
+export function readTauriConfig(appDir: string): TauriConfigInfo {
+  const tauriDir = path.join(path.resolve(appDir), TAURI_DIR_NAME);
+  const configPath = path.join(tauriDir, "tauri.conf.json");
+  if (!existsSync(configPath)) {
+    throw new TauriConfigError(
+      `Tauri shell config is missing at ${TAURI_CONFIG_RELATIVE_PATH}. The Tauri shell (apps/desktop/src-tauri) must provide tauri.conf.json before desktop artifacts can be staged or packaged.`,
+    );
+  }
+
+  const raw = readJsonObject(configPath, "Tauri config");
+  const bundle = isRecord(raw.bundle) ? raw.bundle : {};
+  const macos = isRecord(bundle.macOS) ? bundle.macOS : {};
+
+  const productName =
+    typeof raw.productName === "string" && raw.productName.trim()
+      ? raw.productName.trim()
+      : "Plexus";
+  const mainBinaryName =
+    typeof raw.mainBinaryName === "string" && raw.mainBinaryName.trim()
+      ? raw.mainBinaryName.trim()
+      : "plexus";
+  const identifier = typeof raw.identifier === "string" ? raw.identifier : null;
+
+  const externalBin = Array.isArray(bundle.externalBin)
+    ? bundle.externalBin.filter((entry): entry is string => typeof entry === "string")
+    : [];
+
+  let versionSpec: string | null = null;
+  let versionLiteral: string | null = null;
+  if (typeof raw.version === "string" && raw.version.trim()) {
+    versionSpec = raw.version.trim();
+    if (SEMVER_RE.test(versionSpec)) {
+      versionLiteral = versionSpec;
+    } else {
+      // Tauri accepts a path to a package.json containing the version field.
+      const versionPath = path.resolve(tauriDir, versionSpec);
+      if (!existsSync(versionPath)) {
+        throw new TauriConfigError(
+          `tauri.conf.json version points to ${versionSpec}, but ${versionPath} does not exist.`,
+        );
+      }
+      const versionFile = readJsonObject(versionPath, `version file ${versionSpec}`);
+      if (typeof versionFile.version !== "string" || !versionFile.version.trim()) {
+        throw new TauriConfigError(
+          `tauri.conf.json version points to ${versionSpec}, but that file has no string "version" field.`,
+        );
+      }
+      versionLiteral = versionFile.version.trim();
+    }
+  }
+
+  const macEntitlements =
+    typeof macos.entitlements === "string" && macos.entitlements.trim()
+      ? macos.entitlements.trim()
+      : null;
+  const macEntitlementsPath = macEntitlements ? path.resolve(tauriDir, macEntitlements) : null;
+
+  return {
+    configPath,
+    tauriDir,
+    productName,
+    mainBinaryName,
+    identifier,
+    versionSpec,
+    versionLiteral,
+    externalBin,
+    resources: normalizeResources(bundle.resources),
+    bundleActive: typeof bundle.active === "boolean" ? bundle.active : null,
+    macSigningIdentity: typeof macos.signingIdentity === "string" ? macos.signingIdentity : null,
+    macEntitlements,
+    macEntitlementsPath,
+    macHardenedRuntime: typeof macos.hardenedRuntime === "boolean" ? macos.hardenedRuntime : null,
+    raw,
+  };
+}
+
+function isRegularFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Verify the Tauri config matches the staging/packaging contract:
+ *   - `bundle.externalBin` includes `binaries/node` (staged sidecar);
+ *   - `bundle.resources` maps `resources/plexus` → `plexus` (staged runtime).
+ */
+export function validateTauriConfig(config: TauriConfigInfo): void {
+  const problems: string[] = [];
+
+  const externalBins = config.externalBin.map(normalizeRelativePath);
+  if (!externalBins.includes("binaries/node")) {
+    problems.push(
+      `bundle.externalBin must include "binaries/node" so the staged Node 20.19.6 sidecar (src-tauri/binaries/node-<target-triple>) is bundled (found: ${externalBins.length > 0 ? externalBins.map((entry) => `"${entry}"`).join(", ") : "none"}).`,
+    );
+  }
+
+  const resourceTarget = config.resources.map["resources/plexus"];
+  if (resourceTarget !== "plexus") {
+    if (Array.isArray(config.resources.raw) && config.resources.list.includes("resources/plexus")) {
+      problems.push(
+        'bundle.resources lists "resources/plexus" as an array entry, but Tauri preserves that path under $RESOURCE/resources/plexus. Use the map form {"resources/plexus": "plexus"} so the staged runtime lands at $RESOURCE/plexus.',
+      );
+    } else {
+      problems.push(
+        `bundle.resources must map "resources/plexus" to "plexus" so the staged runtime lands at $RESOURCE/plexus (found: ${JSON.stringify(config.resources.raw ?? null)}).`,
+      );
+    }
+  }
+
+  // tauri-build copies the resource map into the Cargo target dir as well as
+  // the bundle. A binary with the same name as the resource target collides
+  // with that directory (e.g. target/<triple>/release/plexus) and breaks
+  // linking on macOS/Linux, so reject the known-bad combination up front.
+  const explicitBinaryName =
+    typeof config.raw.mainBinaryName === "string" ? config.raw.mainBinaryName.trim() : "";
+  if (explicitBinaryName && resourceTarget === explicitBinaryName) {
+    problems.push(
+      `mainBinaryName "${explicitBinaryName}" collides with the bundle.resources target "${resourceTarget}": tauri-build copies resources into target/<triple>/<profile>/${resourceTarget}, which is also the Cargo binary output path on macOS/Linux. Keep the resource target "plexus" and rename the binary (for example "plexus-desktop") in Cargo.toml and tauri.conf.json mainBinaryName.`,
+    );
+  }
+
+  if (config.macEntitlementsPath && !isRegularFile(config.macEntitlementsPath)) {
+    problems.push(
+      `bundle.macOS.entitlements points to "${config.macEntitlements}" (${config.macEntitlementsPath}), but that file does not exist.`,
+    );
+  }
+
+  if (problems.length > 0) {
+    throw new TauriConfigError(
+      `Tauri config contract mismatch in ${config.configPath}:\n  - ${problems.join("\n  - ")}`,
+    );
+  }
+}
+
+/**
+ * Target-specific launch-safety checks.
+ *
+ * On macOS, Tauri re-signs the bundled Node sidecar with the hardened runtime.
+ * Without Node's JIT entitlements the sidecar aborts immediately at launch
+ * ("Fatal process OOM in Failed to reserve virtual memory for CodeRange"), so
+ * macOS packaging requires a `bundle.macOS.entitlements` file that grants
+ * `com.apple.security.cs.allow-jit` (see `src-tauri/entitlements.plist`).
+ */
+export function validateTargetTauriConfig(config: TauriConfigInfo, target: DesktopTarget): void {
+  if (target.platform !== "mac") return;
+  const problems: string[] = [];
+
+  if (!config.macEntitlements || !config.macEntitlementsPath) {
+    problems.push(
+      'bundle.macOS.entitlements is required for macOS packaging: Tauri re-signs the Node sidecar with the hardened runtime, and Node 20 aborts at startup without its JIT entitlements. Add "entitlements": "entitlements.plist" under bundle.macOS (including com.apple.security.cs.allow-jit).',
+    );
+  } else if (!isRegularFile(config.macEntitlementsPath)) {
+    problems.push(
+      `bundle.macOS.entitlements points to "${config.macEntitlements}" (${config.macEntitlementsPath}), but that file does not exist.`,
+    );
+  } else {
+    let contents = "";
+    try {
+      contents = readFileSync(config.macEntitlementsPath, "utf8");
+    } catch (error) {
+      problems.push(
+        `Could not read bundle.macOS.entitlements file ${config.macEntitlementsPath}: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    if (!contents.includes("com.apple.security.cs.allow-jit")) {
+      problems.push(
+        `bundle.macOS.entitlements (${config.macEntitlements}) must include com.apple.security.cs.allow-jit so the re-signed Node sidecar can start with the hardened runtime.`,
+      );
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new TauriConfigError(
+      `macOS packaging config is not launch-safe (${config.configPath}):\n  - ${problems.join("\n  - ")}`,
+    );
+  }
+}
+
+/** Read the desktop workspace version from `apps/desktop/package.json`. */
+export function readDesktopPackageVersion(appDir: string): string {
+  const manifestPath = path.join(path.resolve(appDir), "package.json");
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = readJsonObject(manifestPath, "desktop package manifest");
+  } catch (error) {
+    throw new PackagingConfigError(error instanceof Error ? error.message : String(error));
+  }
+  if (typeof manifest.version !== "string" || !manifest.version.trim()) {
+    throw new PackagingConfigError(`Desktop manifest at ${manifestPath} has no version.`);
+  }
+  return manifest.version.trim();
+}
+
+/** Read `[package] version` from `src-tauri/Cargo.toml`, if present. */
+export function readCargoPackageVersion(tauriDir: string): string | null {
+  const cargoPath = path.join(tauriDir, "Cargo.toml");
+  if (!existsSync(cargoPath)) return null;
+  const text = readFileSync(cargoPath, "utf8");
+  let inPackage = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("[")) {
+      inPackage = line === "[package]";
+      continue;
+    }
+    if (!inPackage) continue;
+    const match = /^version\s*=\s*"([^"]+)"/.exec(line);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+/**
+ * Resolve the app version Tauri will stamp into bundles and verify it matches
+ * the release asset version (`apps/desktop/package.json`).
+ *
+ * `Cargo.toml` must also carry the same version (Tauri writes it into binary
+ * metadata), and a literal `version` in `tauri.conf.json` must match too. The
+ * preferred config is `"version": "../package.json"`, which keeps config and
+ * release names in sync automatically.
+ */
+export function resolveBuildVersion(config: TauriConfigInfo, desktopVersion: string): string {
+  const problems: string[] = [];
+  const cargoVersion = readCargoPackageVersion(config.tauriDir);
+
+  if (cargoVersion !== null && cargoVersion !== desktopVersion) {
+    problems.push(
+      `src-tauri/Cargo.toml is ${cargoVersion} but apps/desktop/package.json is ${desktopVersion}; update Cargo.toml in the version bump.`,
+    );
+  }
+  if (config.versionLiteral !== null && config.versionLiteral !== desktopVersion) {
+    problems.push(
+      `src-tauri/tauri.conf.json resolves to ${config.versionLiteral} but apps/desktop/package.json is ${desktopVersion}; use "version": "../package.json" or update tauri.conf.json in the version bump.`,
+    );
+  }
+  const effective = config.versionLiteral ?? cargoVersion;
+  if (effective === null) {
+    problems.push(
+      "could not determine the Tauri app version: tauri.conf.json has no version and src-tauri/Cargo.toml has no [package] version.",
+    );
+  } else if (effective !== desktopVersion && problems.length === 0) {
+    problems.push(
+      `Tauri would stamp version ${effective} but release artifacts use ${desktopVersion}.`,
+    );
+  }
+
+  if (problems.length > 0) {
+    throw new PackagingConfigError(`Desktop version mismatch:\n  - ${problems.join("\n  - ")}`);
+  }
+  return desktopVersion;
+}
+
+/** `apps/desktop/src-tauri/target/<triple>` (Tauri is always invoked with `--target`). */
+export function resolveTauriTargetDir(appDir: string, target: DesktopTarget): string {
+  return path.join(path.resolve(appDir), TAURI_DIR_NAME, "target", target.triple);
+}
+
+/** `apps/desktop/src-tauri/target/<triple>/release`, root of Tauri bundle output. */
+export function resolveTauriTargetReleaseDir(appDir: string, target: DesktopTarget): string {
+  return path.join(resolveTauriTargetDir(appDir, target), "release");
+}
+
+/** `apps/desktop/release`, where stable `Plexus-<version>-...` artifacts land. */
+export function resolveReleaseDir(appDir: string): string {
+  return path.join(path.resolve(appDir), RELEASE_DIR_NAME);
+}
+
+/** Resolve the installed Tauri CLI entry (`@tauri-apps/cli/tauri.js`). */
+export function resolveTauriCliPath(appDir: string): string {
+  const require = createRequire(path.join(path.resolve(appDir), "package.json"));
+  try {
+    return require.resolve("@tauri-apps/cli/tauri.js");
+  } catch {
+    throw new PackagingConfigError(
+      'Tauri CLI (@tauri-apps/cli) is not installed. Run "npm ci" at the repository root.',
+    );
+  }
+}
+
+export interface TauriBuildArgsOptions {
+  target: DesktopTarget;
+  config: TauriConfigInfo;
+  /** Build only an unpacked app/binary for local smoke tests. */
+  unpacked?: boolean;
+  /** Add `--ci` so Tauri never prompts for input. */
+  ci?: boolean;
+  /** Extra arguments forwarded verbatim to `tauri build`. */
+  passthrough?: readonly string[];
+}
+
+/**
+ * Build the `tauri build` argument list.
+ *
+ * Tauri is always given `--target <triple>` so outputs land in the deterministic
+ * `target/<triple>/release/bundle/...` tree that artifact collection expects.
+ * Bundle targets are explicit even though `tauri.conf.json` leaves targets as
+ * `"all"`:
+ *   - macOS: `app,dmg` (or `app` for `--dir`) so the `.app` exists to zip;
+ *   - Windows: `nsis` (or `--no-bundle` for `--dir`);
+ *   - Linux: `appimage,deb` (or `--no-bundle` for `--dir`).
+ */
+export function buildTauriBuildArgs(options: TauriBuildArgsOptions): string[] {
+  const { target, config } = options;
+  const unpacked = options.unpacked === true;
+  const args: string[] = ["build"];
+  if (options.ci) args.push("--ci");
+  args.push("--target", target.triple);
+
+  if (target.platform === "mac") {
+    args.push("--bundles", unpacked ? "app" : "app,dmg");
+  } else if (target.platform === "win") {
+    if (unpacked) args.push("--no-bundle");
+    else args.push("--bundles", "nsis");
+  } else {
+    if (unpacked) args.push("--no-bundle");
+    else args.push("--bundles", "appimage,deb");
+  }
+
+  // `bundle.active` defaults to false in the config schema; make bundling
+  // explicit if the shell config ever leaves it unset/false.
+  if (config.bundleActive !== true && (!unpacked || target.platform === "mac")) {
+    args.push("--config", JSON.stringify({ bundle: { active: true } }));
+  }
+
+  if (options.passthrough && options.passthrough.length > 0) {
+    args.push(...options.passthrough);
+  }
+  return args;
+}
+
+/**
+ * Tauri signing environment variables. GitHub Actions maps unset secrets to
+ * empty strings; an empty `APPLE_CERTIFICATE` or `APPLE_SIGNING_IDENTITY`
+ * would be treated as a configured (but invalid) credential, so blank values
+ * are stripped before invoking Tauri.
+ */
+export const TAURI_SIGNING_ENV_KEYS = [
+  "APPLE_CERTIFICATE",
+  "APPLE_CERTIFICATE_PASSWORD",
+  "APPLE_SIGNING_IDENTITY",
+  "APPLE_ID",
+  "APPLE_PASSWORD",
+  "APPLE_TEAM_ID",
+  "APPLE_API_ISSUER",
+  "APPLE_API_KEY",
+  "APPLE_API_KEY_PATH",
+  "APPLE_PROVIDER_SHORT_NAME",
+  "APPLE_DEVELOPMENT_TEAM",
+  "TAURI_SIGNING_PRIVATE_KEY",
+  "TAURI_SIGNING_PRIVATE_KEY_PASSWORD",
+  "TAURI_SIGNING_PRIVATE_KEY_PATH",
+] as const;
+
+/** Electron-builder signing env vars that Tauri does not read. */
+export const LEGACY_ELECTRON_SIGNING_ENV_KEYS = [
+  "CSC_LINK",
+  "CSC_NAME",
+  "CSC_KEY_PASSWORD",
+  "CSC_KEYCHAIN",
+  "CSC_IDENTITY_AUTO_DISCOVERY",
+  "WIN_CSC_LINK",
+  "WIN_CSC_KEY_PASSWORD",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+] as const;
+
+export function sanitizeTauriEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = { ...env };
+  for (const key of TAURI_SIGNING_ENV_KEYS) {
     const value = sanitized[key];
     if (value !== undefined && value.trim() === "") {
       delete sanitized[key];
@@ -82,259 +501,72 @@ export function sanitizeBuilderEnvironment(env: NodeJS.ProcessEnv): NodeJS.Proce
   return sanitized;
 }
 
-function missingVars(
-  env: NodeJS.ProcessEnv,
-  group: readonly string[],
-): { present: string[]; missing: string[] } {
-  const present = group.filter((key) => envValue(env, key) !== undefined);
-  const missing = group.filter((key) => envValue(env, key) === undefined);
-  return { present, missing };
+function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const value = env[key]?.trim();
+  return value ? value : undefined;
 }
 
-const APPLE_ID_GROUP = ["APPLE_ID", "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID"] as const;
-const APPLE_API_KEY_GROUP = ["APPLE_API_KEY", "APPLE_API_KEY_ID", "APPLE_API_ISSUER"] as const;
-
-/**
- * Decide how this build is signed and notarized from the environment.
- *
- * No signing secrets are configured in the repository, so the default must
- * keep producing launchable artifacts:
- *   - without signing secrets: ad-hoc signed (`identity: "-"`), which is what
- *     Apple Silicon requires to launch an app bundle and is not a Developer ID
- *     signature; `CSC_IDENTITY_AUTO_DISCOVERY=false` opts out to a completely
- *     unsigned bundle (`identity: null`);
- *   - explicit `CSC_LINK`/`CSC_NAME`/`CSC_IDENTITY_AUTO_DISCOVERY=true`: real
- *     Developer ID signing (certificate from env or login keychain);
- *   - notarization only runs when macOS signing is configured *and* complete
- *     Apple notarization credentials are present.
- */
-export function resolveSigningPlan(env: NodeJS.ProcessEnv = process.env): SigningPlan {
-  const warnings: string[] = [];
-
-  const cscLink = envValue(env, "CSC_LINK");
-  const cscName = envValue(env, "CSC_NAME");
-  const winCscLink = envValue(env, "WIN_CSC_LINK");
-  const cscKeyPassword = envValue(env, "CSC_KEY_PASSWORD");
-  const winCscKeyPassword = envValue(env, "WIN_CSC_KEY_PASSWORD");
-  const autoDiscovery = envValue(env, "CSC_IDENTITY_AUTO_DISCOVERY")?.toLowerCase();
-
-  let macSigning: MacSigningMode;
-  if (cscLink || cscName) {
-    macSigning = "signed";
-  } else if (autoDiscovery === "false") {
-    macSigning = "none";
-  } else if (autoDiscovery === "true") {
-    macSigning = "signed";
-  } else {
-    macSigning = "ad-hoc";
-  }
-
-  if (cscKeyPassword && !cscLink && !cscName && macSigning !== "none") {
-    warnings.push(
-      "CSC_KEY_PASSWORD is set but CSC_LINK/CSC_NAME is not; macOS signing is not configured.",
-    );
-  }
-  if (winCscKeyPassword && !winCscLink && !cscLink) {
-    warnings.push(
-      "WIN_CSC_KEY_PASSWORD is set but WIN_CSC_LINK is not; Windows signing is not configured.",
-    );
-  }
-
-  const appleId = missingVars(env, APPLE_ID_GROUP);
-  if (appleId.present.length > 0 && appleId.missing.length > 0) {
-    throw new PackagingConfigError(
-      `Incomplete Apple notarization credentials: missing ${appleId.missing.join(", ")}. Set all of ${APPLE_ID_GROUP.join(", ")} or unset the partial values to skip notarization.`,
-    );
-  }
-
-  const appleApiKey = missingVars(env, APPLE_API_KEY_GROUP);
-  if (appleApiKey.present.length > 0 && appleApiKey.missing.length > 0) {
-    throw new PackagingConfigError(
-      `Incomplete App Store Connect API key credentials: missing ${appleApiKey.missing.join(", ")}. Set all of ${APPLE_API_KEY_GROUP.join(", ")} or unset the partial values to skip notarization.`,
-    );
-  }
-
-  const keychainProfile = envValue(env, "APPLE_KEYCHAIN_PROFILE");
-  if (envValue(env, "APPLE_KEYCHAIN") && !keychainProfile) {
-    throw new PackagingConfigError(
-      "APPLE_KEYCHAIN is set but APPLE_KEYCHAIN_PROFILE is missing. Set APPLE_KEYCHAIN_PROFILE to the stored notarytool profile name.",
-    );
-  }
-
-  const appleIdReady = appleId.present.length === APPLE_ID_GROUP.length;
-  const apiKeyReady = appleApiKey.present.length === APPLE_API_KEY_GROUP.length;
-  if (appleIdReady && apiKeyReady) {
-    warnings.push(
-      "Both Apple ID and App Store Connect API key notarization credentials are set; Apple ID credentials take precedence.",
-    );
-  }
-
-  let macNotarizationMethod: MacNotarizationMethod | null = null;
-  if (appleIdReady) macNotarizationMethod = "apple-id";
-  else if (apiKeyReady) macNotarizationMethod = "api-key";
-  else if (keychainProfile) macNotarizationMethod = "keychain-profile";
-
-  if (macNotarizationMethod && macSigning !== "signed") {
-    throw new PackagingConfigError(
-      "Apple notarization credentials are set, but macOS signing is not configured. Set CSC_LINK/CSC_NAME (or CSC_IDENTITY_AUTO_DISCOVERY=true) so the app is signed before notarization, or unset the Apple credentials to build an unsigned artifact.",
-    );
-  }
-
-  if (macSigning === "signed" && !macNotarizationMethod) {
-    warnings.push(
-      "macOS app will be signed but not notarized; set APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID (or App Store Connect API key / keychain profile) to notarize.",
-    );
-  }
-
-  return {
-    macSigning,
-    macNotarization: macNotarizationMethod !== null,
-    macNotarizationMethod,
-    windowsSigning: Boolean(winCscLink || cscLink),
-    warnings,
-  };
-}
-
-export interface BuildConfigOptions {
-  /** Path to an unpacked Electron distribution to reuse instead of downloading. */
-  electronDist?: string;
-  /** Directory containing the staged `plexus/` runtime, relative to the app dir. */
-  runtimeSourceDir?: string;
-  releaseDir?: string;
+function configuredKeys(env: NodeJS.ProcessEnv, keys: readonly string[]): string[] {
+  return keys.filter((key) => envValue(env, key) !== undefined);
 }
 
 /**
- * Build the electron-builder configuration from the signing plan.
- *
- * The packaged app contains only `dist/`, `package.json`, and `assets/` inside
- * the asar; the self-contained Plexus CLI + Next.js dashboard is copied to
- * `<resources>/plexus` via `extraResources` and resolved at runtime.
+ * Human-readable signing summary for packaging logs, plus warnings for
+ * Electron-style variables that Tauri ignores (the release workflow needs
+ * Tauri's Apple/Windows signing variables instead).
  */
-export function createBuilderConfig(
+export function describeTauriSigningEnvironment(
   env: NodeJS.ProcessEnv = process.env,
-  options: BuildConfigOptions = {},
-): Configuration {
-  const plan = resolveSigningPlan(env);
-  const runtimeSourceDir = options.runtimeSourceDir ?? DEFAULT_RUNTIME_SOURCE_DIR;
-  const releaseDir = options.releaseDir ?? DEFAULT_RELEASE_DIR;
+  config?: TauriConfigInfo,
+): string[] {
+  const lines: string[] = [];
 
-  const config: Configuration = {
-    appId: APP_ID,
-    productName: PRODUCT_NAME,
-    copyright: APP_COPYRIGHT,
-    directories: {
-      output: releaseDir,
-      buildResources: "build",
-    },
-    // Only ship the compiled Electron shell in app.asar. Its runtime
-    // dependencies live in `<resources>/plexus`, so production node_modules
-    // must not be collected into the archive.
-    files: ["dist/**/*", "package.json", "!node_modules/**"],
-    // The runtime source directory holds `plexus/` and is copied verbatim into
-    // Electron's resources directory (`<resources>/plexus`). Copying from its
-    // parent avoids electron-builder's root-`node_modules` filter.
-    extraResources: [
-      { from: "assets", to: "assets" },
-      { from: runtimeSourceDir, to: "." },
-    ],
-    asar: true,
-    npmRebuild: false,
-    mac: {
-      category: "public.app-category.developer-tools",
-      target: ["dmg", "zip"],
-      identity:
-        plan.macSigning === "signed" ? undefined : plan.macSigning === "ad-hoc" ? "-" : null,
-      hardenedRuntime: plan.macSigning === "signed",
-      notarize: plan.macNotarization,
-      artifactName: "Plexus-${version}-mac-${arch}.${ext}",
-    },
-    win: {
-      target: ["nsis"],
-      signExecutable: plan.windowsSigning,
-      artifactName: "Plexus-${version}-win-${arch}.${ext}",
-    },
-    nsis: {
-      oneClick: false,
-      perMachine: false,
-      allowToChangeInstallationDirectory: true,
-      createDesktopShortcut: true,
-      createStartMenuShortcut: true,
-      shortcutName: PRODUCT_NAME,
-      artifactName: "Plexus-${version}-win-${arch}-setup.${ext}",
-    },
-    linux: {
-      target: ["AppImage", "deb"],
-      category: "Development",
-      executableName: "plexus",
-      // Match the .desktop filename/StartupWMClass to Electron's `desktopName`
-      // (in apps/desktop/package.json) so Linux desktops associate the window.
-      syncDesktopName: true,
-      icon: "icons",
-      maintainer: LINUX_MAINTAINER,
-      vendor: PRODUCT_NAME,
-      synopsis: LINUX_SYNOPSIS,
-      description: LINUX_DESCRIPTION,
-      artifactName: "Plexus-${version}-linux-${arch}.${ext}",
-    },
-  };
-
-  return options.electronDist ? { ...config, electronDist: options.electronDist } : config;
-}
-
-const PLATFORM_FLAGS: Record<string, NodeJS.Platform> = {
-  "--mac": "darwin",
-  "-m": "darwin",
-  "--win": "win32",
-  "-w": "win32",
-  "--linux": "linux",
-  "-l": "linux",
-};
-
-const ARCH_FLAGS: Record<string, string> = {
-  "--x64": "x64",
-  "--arm64": "arm64",
-  "--ia32": "ia32",
-  "--universal": "universal",
-  "--armv7l": "armv7l",
-  "--ppc64": "ppc64",
-  "--loong64": "loong64",
-};
-
-export interface LocalElectronDistOptions {
-  /** Extra CLI args forwarded to electron-builder. */
-  args: readonly string[];
-  platform: NodeJS.Platform;
-  arch: string;
-  expectedVersion: string;
-  localVersion: string | null;
-  exists: boolean;
-}
-
-/**
- * electron-builder can reuse the Electron installed by `npm ci` instead of
- * downloading another copy, but only when the requested target matches the
- * host platform/arch and version (the unpacked `electron/dist` is host-only).
- */
-export function canReuseLocalElectronDist(options: LocalElectronDistOptions): boolean {
-  const expected = options.expectedVersion.trim();
-  const local = options.localVersion?.trim() ?? "";
-  if (!options.exists || !expected || expected !== local) return false;
-
-  const platforms = new Set<NodeJS.Platform>();
-  const arches = new Set<string>();
-  for (const arg of options.args) {
-    const platform = PLATFORM_FLAGS[arg];
-    if (platform) platforms.add(platform);
-    const arch = ARCH_FLAGS[arg];
-    if (arch) arches.add(arch);
+  const macEnvIdentity = configuredKeys(env, ["APPLE_CERTIFICATE", "APPLE_SIGNING_IDENTITY"]);
+  let macSigning: string;
+  if (macEnvIdentity.length > 0) {
+    macSigning = `configured via environment (${macEnvIdentity.join(", ")})`;
+  } else if (config?.macSigningIdentity === "-") {
+    macSigning = 'ad-hoc (bundle.macOS.signingIdentity = "-")';
+  } else if (config?.macSigningIdentity) {
+    macSigning = `bundle.macOS.signingIdentity = ${config.macSigningIdentity}`;
+  } else {
+    macSigning = "unspecified (Tauri default)";
   }
-  const selectedPlatforms = platforms.size > 0 ? [...platforms] : [options.platform];
-  const selectedArches = arches.size > 0 ? [...arches] : [options.arch];
 
-  return (
-    selectedPlatforms.length === 1 &&
-    selectedPlatforms[0] === options.platform &&
-    selectedArches.length === 1 &&
-    selectedArches[0] === options.arch
+  const appleIdGroup = ["APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID"] as const;
+  const apiKeyGroup = ["APPLE_API_KEY", "APPLE_API_KEY_PATH", "APPLE_API_ISSUER"] as const;
+  let notarization = "disabled";
+  if (configuredKeys(env, appleIdGroup).length === appleIdGroup.length) {
+    notarization = "enabled (Apple ID)";
+  } else if (configuredKeys(env, apiKeyGroup).length === apiKeyGroup.length) {
+    notarization = "enabled (App Store Connect API key)";
+  }
+
+  lines.push(`macOS signing: ${macSigning}`);
+  lines.push(`macOS notarization: ${notarization}`);
+  lines.push(
+    "Windows signing: Tauri config only (bundle.windows certificateThumbprint/signCommand); WIN_CSC_* is not read by Tauri",
   );
+
+  const legacy = configuredKeys(env, LEGACY_ELECTRON_SIGNING_ENV_KEYS);
+  if (legacy.length > 0) {
+    lines.push(
+      `warning: Electron signing variable(s) ${legacy.join(", ")} are ignored by Tauri. Configure Tauri signing instead (APPLE_CERTIFICATE/APPLE_SIGNING_IDENTITY, APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID or APPLE_API_*, and bundle.windows in tauri.conf.json).`,
+    );
+  }
+
+  for (const [label, group] of [
+    ["Apple ID notarization", appleIdGroup],
+    ["App Store Connect API key notarization", apiKeyGroup],
+  ] as const) {
+    const present = configuredKeys(env, group);
+    if (present.length > 0 && present.length < group.length) {
+      const missing = group.filter((key) => envValue(env, key) === undefined);
+      lines.push(
+        `warning: incomplete ${label} credentials: missing ${missing.join(", ")}. Set all of ${group.join(", ")} or unset the partial values.`,
+      );
+    }
+  }
+
+  return lines;
 }

@@ -13,7 +13,7 @@ name: release
 #   workflows called from here and have no tag triggers of their own.
 #
 # Pipeline:
-#   resolve tag -> verify (unit + build matrix) + e2e (web + Electron smoke)
+#   resolve tag -> verify (unit + build matrix) + e2e (browser)
 #     -> build 4-platform desktop artifacts -> publish npm (trusted publishing)
 #     -> create/update GitHub Release + SHA256SUMS.txt + asset assertions.
 #
@@ -108,7 +108,7 @@ jobs:
       node: ${{ matrix.node }}
 
   e2e:
-    name: e2e + Electron smoke (ubuntu-24.04 / node 22.x)
+    name: e2e browser (ubuntu-24.04 / node 22.x)
     needs: resolve
     permissions:
       contents: read
@@ -137,10 +137,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    env:
-      # `release-npm.mjs` runs the browser-free `npm run verify`; Electron is
-      # never launched, so skip the binary download during `npm ci`.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4

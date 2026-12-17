@@ -334,7 +334,7 @@ describe("prepareReleaseArtifacts + verifyReleaseChecksums", () => {
 });
 
 describe("checkPlatformArtifacts", () => {
-  it("accepts the expected files plus electron-builder metadata", async () => {
+  it("accepts the expected files plus bundler metadata", async () => {
     const dir = makeTempDir();
     writeFileSync(join(dir, "Plexus-0.0.20-linux-x86_64.AppImage"), "appimage");
     writeFileSync(join(dir, "Plexus-0.0.20-linux-amd64.deb"), "deb");

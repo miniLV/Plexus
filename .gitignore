@@ -87,9 +87,14 @@ packages/*/dist
 apps/*/.next
 apps/*/out
 
-# Desktop packaging output (staged runtime + electron-builder artifacts)
+# Desktop packaging output (staged runtime + desktop bundle artifacts)
 apps/desktop/.packaging/
 apps/desktop/release/
+apps/desktop/.cache/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/resources/
+apps/desktop/src-tauri/binaries/
 
 # Nuxt.js build / generate output
 .nuxt

@@ -1,58 +1,62 @@
 #!/usr/bin/env node
 /**
- * Package the Plexus desktop app into a self-contained Electron build.
+ * Package the Plexus desktop app with Tauri.
  *
  * Steps:
- *   1. Build the workspace (core + web + CLI + desktop) unless --skip-build.
- *   2. Stage the CLI + Next.js dashboard into `<app>/.packaging/resources/plexus`.
- *   3. Derive the electron-builder config from the signing environment.
- *   4. Run electron-builder (unsigned when no signing secrets are present).
+ *   1. Build the workspace (`npm run build`) unless `--skip-build`.
+ *   2. Stage the Next.js standalone runtime into
+ *      `apps/desktop/src-tauri/resources/plexus` and the Node 20.19.6 sidecar
+ *      into `apps/desktop/src-tauri/binaries/node-<target-triple>`.
+ *   3. Validate the Tauri config contract + versions.
+ *   4. Run `tauri build --target <triple>` with explicit bundle targets.
+ *   5. Rename Tauri's outputs into `apps/desktop/release/` using the stable
+ *      `Plexus-<version>-...` release asset names (macOS `.app` is zipped with
+ *      `ditto`).
  *
  * Usage:
- *   node apps/desktop/scripts/package.mjs [--skip-build] [electron-builder args...]
+ *   node apps/desktop/scripts/package.mjs [--skip-build] [--mac|--win|--linux] [--arm64|--x64] [--dir] [-- <tauri args>]
  *
  * Examples:
- *   npm run dist:desktop                          # current platform/arch, unsigned/ad-hoc
+ *   npm run dist:desktop                          # current platform/arch
  *   npm run dist:desktop -- --mac --arm64         # macOS arm64 (dmg + zip)
- *   npm run dist:desktop -- --win --x64           # Windows x64 (NSIS installer)
+ *   npm run dist:desktop -- --mac --x64           # macOS x64 (dmg + zip)
+ *   npm run dist:desktop -- --win --x64           # Windows x64 (NSIS setup.exe)
  *   npm run dist:desktop -- --linux --x64         # Linux x64 (AppImage + deb)
- *   npm run dist:desktop -- --mac --dir           # unpacked app for local smoke tests
+ *   npm run dist:desktop -- --mac --arm64 --dir   # unpacked Plexus.app for smoke tests
  *
- * Artifacts are written to apps/desktop/release. Nothing is published from here;
- * the release orchestrator (`.github/workflows/publish-npm.yml`) builds the
- * four-platform matrix through `.github/workflows/release-desktop.yml` and
- * attaches the verified artifacts to GitHub Releases.
+ * Tauri builds installers on the target platform only, so each platform runs on
+ * its own runner in the release matrix. Nothing is published from here.
  */
 import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
-import { createRequire } from "node:module";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.resolve(scriptDir, "..");
 const repoRoot = path.resolve(appDir, "../..");
-// electron-builder copies the runtime source directory (which contains only
-// `plexus/`) into the app's resources root, landing the runtime at
-// `<resources>/plexus` while keeping `node_modules` out of its root filter.
-const packagingDir = path.join(appDir, ".packaging");
-const runtimeSourceDir = path.join(packagingDir, "resources");
-const stageDir = path.join(runtimeSourceDir, "plexus");
-const configPath = path.join(packagingDir, "electron-builder.json");
-const releaseDir = path.join(appDir, "release");
-const ARTIFACT_EXTENSIONS = new Set([".dmg", ".zip", ".exe", ".AppImage", ".deb"]);
-
 const rawArgs = process.argv.slice(2);
-const skipBuild = rawArgs.includes("--skip-build");
-const forwardedArgs = rawArgs.filter((arg) => arg !== "--skip-build");
+
+const USAGE = `Usage: node apps/desktop/scripts/package.mjs [options] [-- <tauri build args>]
+
+Build the standalone runtime, stage the Node 20.19.6 sidecar, run the Tauri
+CLI, and collect renamed artifacts into apps/desktop/release.
+
+Options:
+  --mac, -m             Target macOS (default: current host)
+  --win, -w             Target Windows
+  --linux, -l           Target Linux
+  --arm64               Target arm64 (macOS only)
+  --x64                 Target x64
+  --dir                 Build only an unpacked app/binary for local smoke tests
+  --skip-build          Skip "npm run build" and reuse existing build outputs
+  --help, -h            Show this help
+  -- <args...>          Forward arguments to the Tauri CLI
+
+Environment:
+  Tauri signing variables (APPLE_CERTIFICATE, APPLE_SIGNING_IDENTITY,
+  APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID or APPLE_API_*, TAURI_SIGNING_*) are
+  passed through; Electron CSC_*/WIN_CSC_* variables are ignored.`;
 
 function log(message) {
   console.log(`[desktop] ${message}`);
@@ -63,174 +67,143 @@ function fail(message) {
   process.exit(1);
 }
 
-function runNpmBuild() {
-  log("building workspace (npm run build)...");
-  const result = spawnSync("npm", ["run", "build"], {
+function runNpm(script) {
+  log(`building workspace (npm run ${script})...`);
+  const result = spawnSync("npm", ["run", script], {
     cwd: repoRoot,
     stdio: "inherit",
     env: process.env,
     // npm is a .cmd shim on Windows; spawning it needs a shell there.
     shell: process.platform === "win32",
   });
-  if (result.error) fail(`could not run "npm run build": ${result.error.message}`);
+  if (result.error) fail(`could not run "npm run ${script}": ${result.error.message}`);
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-function readJson(filePath) {
-  return JSON.parse(readFileSync(filePath, "utf8"));
-}
-
-function readLocalElectronVersion(electronDistDir) {
-  try {
-    return readFileSync(path.join(electronDistDir, "version"), "utf8").trim();
-  } catch {
-    return null;
-  }
-}
-
-function formatBytes(bytes) {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-function listArtifacts() {
-  if (!existsSync(releaseDir)) return [];
-  return readdirSync(releaseDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && ARTIFACT_EXTENSIONS.has(path.extname(entry.name)))
-    .map((entry) => {
-      const file = path.join(releaseDir, entry.name);
-      return { name: entry.name, size: statSync(file).size };
-    })
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function describeSigning(plan) {
-  const macSigning =
-    plan.macSigning === "signed"
-      ? "Developer ID (CSC_LINK/CSC_NAME)"
-      : plan.macSigning === "ad-hoc"
-        ? "ad-hoc (unsigned local build)"
-        : "disabled (unsigned)";
-  const notarization = plan.macNotarization
-    ? `enabled (${plan.macNotarizationMethod})`
-    : "disabled";
-  return [
-    `macOS signing: ${macSigning}`,
-    `macOS notarization: ${notarization}`,
-    `Windows signing: ${plan.windowsSigning ? "enabled" : "disabled (unsigned)"}`,
+function ensureDesktopDist() {
+  const required = [
+    "targets.js",
+    "node.js",
+    "staging.js",
+    "artifacts.js",
+    "packaging.js",
+    "fs-utils.js",
   ];
+  const missing = required.filter((file) => !existsSync(path.join(appDir, "dist", file)));
+  if (missing.length > 0) {
+    fail(
+      `desktop build output is missing (${missing.map((file) => `apps/desktop/dist/${file}`).join(", ")}). Run without --skip-build, or run "npm run build" first.`,
+    );
+  }
 }
 
 async function main() {
-  if (!skipBuild) {
-    runNpmBuild();
-  }
-
-  const packagingModule = path.join(appDir, "dist", "packaging.js");
-  const stagingModule = path.join(appDir, "dist", "staging.js");
-  if (!existsSync(packagingModule) || !existsSync(stagingModule)) {
-    fail(
-      `desktop build output is missing (${path.relative(repoRoot, packagingModule)}). Run without --skip-build, or run "npm run build" first.`,
-    );
-  }
-
-  const {
-    canReuseLocalElectronDist,
-    createBuilderConfig,
-    PackagingConfigError,
-    resolveSigningPlan,
-    sanitizeBuilderEnvironment,
-  } = await import("../dist/packaging.js");
-  const { stageDesktopRuntime } = await import("../dist/staging.js");
-
-  // Start from a clean staging tree so files from an older layout cannot leak
-  // into the packaged resources.
-  rmSync(packagingDir, { recursive: true, force: true });
-
-  log("staging self-contained Plexus runtime...");
-  stageDesktopRuntime({
-    repoRoot,
-    appDir,
-    stageDir,
-    log: (message) => log(message),
-  });
-
-  const desktopPkg = readJson(path.join(appDir, "package.json"));
-  const localElectronDist = path.join(repoRoot, "node_modules", "electron", "dist");
-  const reuseLocalElectron = canReuseLocalElectronDist({
-    args: forwardedArgs,
-    platform: process.platform,
-    arch: process.arch,
-    expectedVersion: desktopPkg.devDependencies?.electron ?? "",
-    localVersion: readLocalElectronVersion(localElectronDist),
-    exists: existsSync(localElectronDist),
-  });
-
-  let plan;
-  let config;
-  try {
-    plan = resolveSigningPlan(process.env);
-    config = createBuilderConfig(process.env, {
-      electronDist: reuseLocalElectron ? path.relative(appDir, localElectronDist) : undefined,
-      runtimeSourceDir: path.relative(appDir, runtimeSourceDir),
-    });
-  } catch (error) {
-    if (error instanceof PackagingConfigError) fail(error.message);
-    throw error;
-  }
-
-  for (const line of describeSigning(plan)) log(line);
-  for (const warning of plan.warnings) log(`warning: ${warning}`);
-  log(
-    reuseLocalElectron
-      ? "reusing the installed Electron distribution (node_modules/electron/dist)"
-      : "electron-builder will use a downloaded Electron distribution for the requested target",
-  );
-
-  mkdirSync(path.dirname(configPath), { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-  log(`wrote ${path.relative(appDir, configPath)}`);
-
-  // Start from a clean output directory so stale artifacts from earlier builds
-  // never mix with the artifacts uploaded for this release.
-  rmSync(releaseDir, { recursive: true, force: true });
-
-  const require = createRequire(import.meta.url);
-  let builderCli;
-  try {
-    builderCli = require.resolve("electron-builder/out/cli/cli.js");
-  } catch {
-    fail('electron-builder is not installed. Run "npm ci" at the repository root.');
-  }
-
-  log(`running electron-builder ${[...forwardedArgs, "--publish", "never"].join(" ")}`);
-  // Unset secrets arrive as empty strings in CI; electron-builder would treat
-  // them as signing credentials, so hand it only genuinely configured values.
-  const builderEnv = sanitizeBuilderEnvironment(process.env);
-  const result = spawnSync(
-    process.execPath,
-    [builderCli, "--config", configPath, ...forwardedArgs, "--publish", "never"],
-    {
-      cwd: appDir,
-      stdio: "inherit",
-      env: builderEnv,
-    },
-  );
-  if (result.error) fail(`could not run electron-builder: ${result.error.message}`);
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
-  }
-
-  const artifacts = listArtifacts();
-  if (artifacts.length === 0) {
-    log(`build finished; no installer/archive artifacts in ${path.relative(repoRoot, releaseDir)}`);
+  if (rawArgs.includes("--help") || rawArgs.includes("-h")) {
+    console.log(USAGE);
     return;
   }
+
+  if (!rawArgs.includes("--skip-build")) {
+    runNpm("build");
+  }
+  ensureDesktopDist();
+
+  const { parseDesktopArgs, selectPackageTarget } = await import("../dist/targets.js");
+  const { ensureNodeSidecar } = await import("../dist/node.js");
+  const { stageDesktopRuntime, DEFAULT_STAGE_DIR } = await import("../dist/staging.js");
+  const { collectReleaseArtifacts, describeCollectedArtifact } = await import(
+    "../dist/artifacts.js"
+  );
+  const {
+    buildTauriBuildArgs,
+    describeTauriSigningEnvironment,
+    readDesktopPackageVersion,
+    readTauriConfig,
+    resolveBuildVersion,
+    resolveReleaseDir,
+    resolveTauriCliPath,
+    resolveTauriTargetReleaseDir,
+    sanitizeTauriEnvironment,
+    validateTargetTauriConfig,
+    validateTauriConfig,
+  } = await import("../dist/packaging.js");
+
+  const parsed = parseDesktopArgs(rawArgs);
+  if (parsed.help) {
+    console.log(USAGE);
+    return;
+  }
+
+  const target = selectPackageTarget(parsed, {
+    hostPlatform: process.platform,
+    hostArch: process.arch,
+  });
+  const desktopVersion = readDesktopPackageVersion(appDir);
+  const config = readTauriConfig(appDir);
+  validateTauriConfig(config);
+  validateTargetTauriConfig(config, target);
+  const version = resolveBuildVersion(config, desktopVersion);
+
+  log(`target: ${target.platform}/${target.arch} (${target.triple})`);
+  log(
+    `version: ${version}; product: ${config.productName}; binary: ${config.mainBinaryName}${parsed.dir ? " (unpacked --dir build)" : ""}`,
+  );
+
+  const stageDir = path.join(appDir, DEFAULT_STAGE_DIR);
+  const releaseDir = resolveReleaseDir(appDir);
+  const targetReleaseDir = resolveTauriTargetReleaseDir(appDir, target);
+
+  // Start from a clean output directory so stale artifacts from an earlier
+  // build can never mix with the artifacts uploaded for this release.
+  rmSync(releaseDir, { recursive: true, force: true });
+
+  stageDesktopRuntime({ repoRoot, appDir, stageDir, log });
+  await ensureNodeSidecar({ appDir, target, log });
+
+  for (const line of describeTauriSigningEnvironment(process.env, config)) {
+    log(line);
+  }
+
+  const buildArgs = buildTauriBuildArgs({
+    target,
+    config,
+    unpacked: parsed.dir,
+    // Avoid interactive prompts on CI runners and non-TTY shells.
+    ci: Boolean(process.env.CI) || process.stdout.isTTY !== true,
+    passthrough: parsed.passthrough,
+  });
+  const tauriCli = resolveTauriCliPath(appDir);
+  log(`running tauri ${buildArgs.join(" ")}`);
+  const result = spawnSync(process.execPath, [tauriCli, ...buildArgs], {
+    cwd: appDir,
+    stdio: "inherit",
+    env: sanitizeTauriEnvironment(process.env),
+  });
+  if (result.error) fail(`could not run the Tauri CLI: ${result.error.message}`);
+  if (result.status !== 0) process.exit(result.status ?? 1);
+
+  const artifacts = collectReleaseArtifacts({
+    target,
+    version,
+    targetReleaseDir,
+    releaseDir,
+    productName: config.productName,
+    binaryName: config.mainBinaryName,
+    unpacked: parsed.dir,
+    log,
+  });
+
   log(`artifacts in ${path.relative(repoRoot, releaseDir)}:`);
   for (const artifact of artifacts) {
-    log(`  ${artifact.name} (${formatBytes(artifact.size)})`);
+    log(`  ${describeCollectedArtifact(artifact)}`);
+    if (artifact.directory) {
+      log(`    at ${path.relative(repoRoot, artifact.path)}`);
+    }
   }
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}

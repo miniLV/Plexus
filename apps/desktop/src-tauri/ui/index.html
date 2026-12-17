@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:"
+    />
+    <title>Plexus</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --plexus-bg: #f5f4ed;
+        --plexus-surface: #ffffff;
+        --plexus-border: #e6e3d8;
+        --plexus-text: #1a1a17;
+        --plexus-text-2: #4a4a45;
+        --plexus-text-3: #6b6759;
+        --plexus-accent: #b85f3f;
+        --plexus-accent-2: #a85433;
+        --plexus-accent-soft: rgb(184 95 63 / 0.12);
+        --plexus-err: #984032;
+        --plexus-err-soft: rgb(152 64 50 / 0.1);
+        --plexus-shadow: 0 18px 44px rgb(26 26 23 / 0.12), 0 2px 6px rgb(26 26 23 / 0.06);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --plexus-bg: #1a1a17;
+          --plexus-surface: #262624;
+          --plexus-border: #3a3a37;
+          --plexus-text: #f5f4ed;
+          --plexus-text-2: #c2bfb3;
+          --plexus-text-3: #8a8678;
+          --plexus-accent: #cc785c;
+          --plexus-accent-2: #d68b73;
+          --plexus-accent-soft: rgb(204 120 92 / 0.16);
+          --plexus-err: #c4604f;
+          --plexus-err-soft: rgb(196 96 79 / 0.15);
+          --plexus-shadow: 0 22px 54px rgb(0 0 0 / 0.44), 0 2px 8px rgb(0 0 0 / 0.28);
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+      }
+
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background:
+          radial-gradient(1100px 620px at 50% -10%, var(--plexus-accent-soft), transparent 62%),
+          var(--plexus-bg);
+        color: var(--plexus-text);
+        font-family:
+          "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+          "Microsoft YaHei", sans-serif;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+
+      .frame {
+        width: min(560px, calc(100vw - 64px));
+        padding: 34px 36px 30px;
+        border: 1px solid var(--plexus-border);
+        border-radius: 18px;
+        background: var(--plexus-surface);
+        box-shadow: var(--plexus-shadow);
+        opacity: 0;
+        transform: translateY(6px);
+        animation: rise 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .mark {
+        flex: none;
+        border-radius: 13px;
+        box-shadow: 0 6px 14px rgb(26 26 23 / 0.16);
+      }
+
+      .brand-text {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .brand-name {
+        font-size: 24px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        line-height: 1.1;
+      }
+
+      .brand-tag {
+        font-size: 12px;
+        font-weight: 500;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--plexus-text-3);
+      }
+
+      .divider {
+        height: 1px;
+        margin: 24px 0 22px;
+        background: var(--plexus-border);
+      }
+
+      .status-row {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+
+      .spinner {
+        flex: none;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 2.5px solid var(--plexus-border);
+        border-top-color: var(--plexus-accent);
+        animation: spin 0.85s linear infinite;
+      }
+
+      .status-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+
+      #status {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+
+      #hint {
+        font-size: 13px;
+        line-height: 1.45;
+        color: var(--plexus-text-2);
+      }
+
+      .progress {
+        position: relative;
+        height: 3px;
+        margin-top: 22px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: var(--plexus-border);
+      }
+
+      .progress::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        width: 42%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, transparent, var(--plexus-accent), transparent);
+        animation: slide 1.35s ease-in-out infinite;
+      }
+
+      .foot {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 18px;
+        font-size: 11.5px;
+        color: var(--plexus-text-3);
+      }
+
+      .foot code {
+        font-family: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+          monospace;
+        font-size: 11px;
+      }
+
+      .error-panel {
+        display: none;
+      }
+
+      body.state-error .status-row,
+      body.state-error .progress,
+      body.state-error .foot-loading {
+        display: none;
+      }
+
+      body.state-error .error-panel {
+        display: block;
+      }
+
+      .error-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 16px;
+        font-weight: 650;
+        color: var(--plexus-err);
+      }
+
+      .error-title svg {
+        flex: none;
+      }
+
+      .error-lead {
+        margin: 10px 0 14px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--plexus-text-2);
+      }
+
+      .error-detail {
+        margin: 0;
+        max-height: 260px;
+        overflow: auto;
+        padding: 12px 14px;
+        border: 1px solid var(--plexus-border);
+        border-radius: 10px;
+        background: var(--plexus-err-soft);
+        color: var(--plexus-text);
+        font-family: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
+          monospace;
+        font-size: 11.5px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+
+      .error-foot {
+        margin-top: 14px;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--plexus-text-3);
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @keyframes slide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(360%);
+        }
+      }
+
+      @keyframes rise {
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .frame {
+          opacity: 1;
+          transform: none;
+          animation: none;
+        }
+        .spinner,
+        .progress::after {
+          animation: none;
+        }
+        .progress::after {
+          width: 100%;
+          opacity: 0.5;
+        }
+      }
+    </style>
+  </head>
+  <body class="state-loading">
+    <main class="frame" role="main" aria-live="polite">
+      <div class="brand">
+        <svg
+          class="mark"
+          width="48"
+          height="48"
+          viewBox="0 0 64 64"
+          role="img"
+          aria-label="Plexus"
+        >
+          <rect width="64" height="64" rx="15" fill="#1a1a17" />
+          <path d="M18 20h28v8H18zM18 36h28v8H18z" fill="#cc785c" />
+          <path
+            d="M24 16v32M40 16v32"
+            stroke="#f5f4ed"
+            stroke-width="6"
+            stroke-linecap="round"
+          />
+        </svg>
+        <div class="brand-text">
+          <div class="brand-name">Plexus</div>
+          <div class="brand-tag">Agent Config</div>
+        </div>
+      </div>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <div class="status-row">
+        <div class="spinner" aria-hidden="true"></div>
+        <div class="status-copy">
+          <div id="status">Starting the local dashboard&hellip;</div>
+          <div id="hint">Launching the bundled Plexus server on loopback.</div>
+        </div>
+      </div>
+
+      <div class="progress" aria-hidden="true"></div>
+
+      <div class="error-panel" role="alert">
+        <div class="error-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.25" stroke="currentColor" stroke-width="1.8" />
+            <path
+              d="M12 7.5v5.25"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            />
+            <circle cx="12" cy="16.4" r="1.05" fill="currentColor" />
+          </svg>
+          <span>Plexus could not start</span>
+        </div>
+        <p class="error-lead">
+          The local dashboard server did not become ready. Plexus closed the server it started and
+          is about to exit.
+        </p>
+        <pre id="error-detail" class="error-detail"></pre>
+        <div class="error-foot">
+          Check the log file above, then relaunch Plexus. Set <code>PLEXUS_PORT</code> to use a
+          different dashboard port if another service is holding the default one.
+        </div>
+      </div>
+
+      <div class="foot foot-loading">
+        <span>Local-only &middot; 127.0.0.1</span>
+        <span>This window switches to the dashboard as soon as it is ready.</span>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        function showError(message) {
+          var body = document.body;
+          var detail = document.getElementById("error-detail");
+          var status = document.getElementById("status");
+          if (status) status.textContent = "Plexus could not start";
+          if (detail) detail.textContent = message || "Plexus could not start.";
+          body.classList.remove("state-loading");
+          body.classList.add("state-error");
+        }
+
+        window.__plexusShowError = showError;
+        window.__plexusShowStarting = function () {
+          document.body.classList.remove("state-error");
+          document.body.classList.add("state-loading");
+        };
+
+        if (window.__plexusPendingError) {
+          showError(window.__plexusPendingError);
+          window.__plexusPendingError = undefined;
+        }
+      })();
+    </script>
+  </body>
+</html>

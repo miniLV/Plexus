@@ -1,0 +1,43 @@
+{
+  "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Plexus",
+  "mainBinaryName": "plexus-desktop",
+  "version": "../package.json",
+  "identifier": "com.minilv.plexus",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Local dashboard for AI agent configuration",
+    "longDescription": "Plexus manages AI agent MCP servers, skills, and rules from one local-only dashboard. This desktop shell starts the bundled dashboard server on loopback and opens it in a native window.",
+    "copyright": "Copyright © Plexus contributors",
+    "publisher": "Plexus contributors",
+    "homepage": "https://minilv.github.io/Plexus/",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "resources/plexus": "plexus"
+    },
+    "externalBin": ["binaries/node"],
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist",
+      "minimumSystemVersion": "10.15"
+    }
+  }
+}

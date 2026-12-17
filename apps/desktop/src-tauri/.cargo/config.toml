@@ -1,0 +1,5 @@
+# Resolve dependency versions compatible with the crate's `rust-version` (1.85).
+# Tauri's semver ranges otherwise pull in newer 2.x runtime/build crates whose
+# MSRV is higher than the Rust toolchain supported by CI and this repo.
+[resolver]
+incompatible-rust-versions = "fallback"

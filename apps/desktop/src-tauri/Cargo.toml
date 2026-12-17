@@ -1,0 +1,47 @@
+[package]
+name = "plexus"
+version = "0.0.22"
+description = "Tauri desktop shell for the Plexus local dashboard"
+authors = ["Plexus contributors <miniLV@users.noreply.github.com>"]
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+homepage = "https://minilv.github.io/Plexus/"
+repository = "https://github.com/miniLV/Plexus"
+publish = false
+
+[lib]
+name = "plexus_lib"
+crate-type = ["lib"]
+
+[[bin]]
+# Must not be `plexus`: tauri-build copies the `resources/plexus` runtime to
+# `target/<triple>/<profile>/plexus`, which would collide with a binary of the
+# same name and break linking. `plexus-desktop` also avoids colliding with the
+# npm `plexus` CLI on Linux installs.
+name = "plexus-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "2.11.6", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2.7.3"
+tauri-plugin-single-instance = "2.4.5"
+url = "2"
+serde_json = "1"
+# `termination` installs the SIGTERM/SIGHUP handler in addition to SIGINT, so
+# `kill <pid>` and OS/terminal termination paths run the quit cleanup instead of
+# dying immediately and orphaning the dashboard server.
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

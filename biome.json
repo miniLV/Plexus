@@ -13,6 +13,11 @@
       "coverage",
       "packages/core/dist",
       "apps/web/.next",
+      "apps/desktop/src-tauri/target",
+      "apps/desktop/src-tauri/gen",
+      "apps/desktop/src-tauri/resources",
+      "apps/desktop/src-tauri/binaries",
+      "apps/desktop/.cache",
       "docs/refactor/mockups/**",
       "examples/**"
     ]

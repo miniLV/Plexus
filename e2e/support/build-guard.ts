@@ -21,14 +21,9 @@ export const WEB_BUILD_ARTIFACTS: BuildArtifact[] = [
   },
 ];
 
-export const DESKTOP_BUILD_ARTIFACTS: BuildArtifact[] = [
-  ...WEB_BUILD_ARTIFACTS,
-  { relativePath: "apps/desktop/dist/main.js", buildCommand: "npm run build:desktop" },
-];
-
 /**
  * E2E runs against production build output; fail with an actionable message
- * instead of letting Next/Electron fail with an opaque error.
+ * instead of letting Next fail with an opaque error.
  */
 export function assertBuildArtifacts(repoRoot: string, artifacts: BuildArtifact[]): void {
   const missing = artifacts.filter(

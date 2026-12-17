@@ -35,15 +35,12 @@ export async function createTempHome(prefix: string): Promise<TempHome> {
  *   of scanning the developer's PATH or /Applications.
  * - `GITHUB_TOKEN=test-token` prevents the `gh auth token` fallback from
  *   running.
- * - Removes `ELECTRON_RUN_AS_NODE`: some terminals/harnesses export it, which
- *   would make Electron behave as plain Node instead of launching the shell.
  */
 export function buildIsolatedEnv(
   home: string,
   extra: Record<string, string | undefined> = {},
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
   env.HOME = home;
   env.USERPROFILE = home;
   env.PLEXUS_DETECT_CONFIG_ONLY = "1";

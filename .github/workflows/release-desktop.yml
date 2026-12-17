@@ -4,10 +4,10 @@ name: desktop artifacts (reusable)
 # (.github/workflows/publish-npm.yml). It has no tag or dispatch triggers of
 # its own, so desktop packaging cannot race a separate release run.
 #
-# Signing stays conditional: empty secrets resolve to ad-hoc (macOS) or
-# unsigned (Windows) artifacts so the release stays green until signing
-# credentials are configured. Partial Apple credentials fail loudly by design
-# (see apps/desktop/src/packaging.ts and docs/desktop-release.md).
+# Tauri builds are unsigned/ad-hoc by default because no signing secrets are
+# configured in this repository. Tauri signing credentials are separate from
+# the old Electron-builder env vars; see docs/desktop-release.md before adding
+# signing secrets.
 
 on:
   workflow_call:
@@ -26,16 +26,13 @@ permissions:
 
 env:
   NODE_VERSION: "22.x"
-  # Keep Electron + electron-builder downloads inside the workspace so they can
-  # be cached across jobs on every OS.
-  electron_config_cache: ${{ github.workspace }}/.cache/electron
-  ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+  CARGO_TERM_COLOR: always
 
 jobs:
   build:
     name: package ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -60,16 +57,6 @@ jobs:
             platform: linux
             arch: x64
             args: --linux --x64
-    env:
-      # Signing is conditional. Empty secrets resolve to an ad-hoc (unsigned)
-      # build so the workflow stays green until signing credentials are added.
-      CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || '' }}
-      CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-      APPLE_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_ID || '' }}
-      APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.platform == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-      APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_TEAM_ID || '' }}
-      WIN_CSC_LINK: ${{ matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
-      WIN_CSC_KEY_PASSWORD: ${{ matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -84,24 +71,39 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # Electron cache key matches _e2e.yml so the binary is shared; the
-      # electron-builder tools cache is separate so either job can warm it
-      # without overwriting the other cache entry.
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
-          path: .cache/electron
-          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            electron-${{ runner.os }}-${{ runner.arch }}-
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache electron-builder tools
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+          cache-on-failure: true
+
+      - name: Cache Node sidecar downloads
         uses: actions/cache@v4
         with:
-          path: .cache/electron-builder
-          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          path: apps/desktop/.cache/node
+          key: node-sidecar-20.19.6-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/src/node.ts', 'apps/desktop/src/targets.ts') }}
           restore-keys: |
-            electron-builder-${{ runner.os }}-${{ runner.arch }}-
+            node-sidecar-20.19.6-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Tauri Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
 
       - name: Install dependencies
         run: npm ci
@@ -120,7 +122,7 @@ jobs:
           "HOME=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Isolated Windows home: $isolatedHome"
 
-      - name: Build and package desktop app
+      - name: Build and package Tauri desktop app
         run: npm run dist:desktop -- ${{ matrix.args }}
 
       - name: Verify expected desktop artifacts for this platform

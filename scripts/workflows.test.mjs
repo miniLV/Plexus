@@ -220,7 +220,6 @@ describe("verify reusable workflow", () => {
     const doc = workflow("_verify.yml");
     const verify = job("_verify.yml", "verify");
     expect(verify["continue-on-error"]).toBe("${{ inputs.advisory }}");
-    expect(verify.env.ELECTRON_SKIP_BINARY_DOWNLOAD).toBe("1");
 
     const verifyStep = stepIndexByRun(doc, "verify", /npm run verify/);
     const typecheckStep = stepIndexByRun(doc, "verify", /npm run typecheck/);
@@ -264,12 +263,12 @@ describe("verify reusable workflow", () => {
 });
 
 describe("e2e reusable workflow", () => {
-  it("builds, installs Chromium/Electron deps, and runs E2E under Xvfb on Linux", () => {
+  it("builds, installs Chromium, and runs browser E2E on all platforms", () => {
     const doc = workflow("_e2e.yml");
     const e2e = job("_e2e.yml", "e2e");
     expect(e2e["continue-on-error"]).toBe("${{ inputs.advisory }}");
     expect(doc.env.PLAYWRIGHT_BROWSERS_PATH).toContain(".cache/ms-playwright");
-    expect(doc.env.electron_config_cache).toContain(".cache/electron");
+    expect(doc.env.electron_config_cache).toBeUndefined();
     expect(doc.env.ELECTRON_SKIP_BINARY_DOWNLOAD).toBeUndefined();
 
     const runs = allRunText(doc, "e2e");
@@ -277,44 +276,37 @@ describe("e2e reusable workflow", () => {
     expect(runs).toContain("npm run build");
     expect(runs).toContain("npx playwright install --with-deps chromium");
     expect(runs).toContain("npx playwright install chromium");
-    expect(runs).toContain("xvfb-run -a npm run test:e2e");
     expect(runs).toContain("npm run test:e2e");
+    expect(runs).not.toContain("xvfb-run");
+    expect(runs).not.toMatch(/electron/i);
 
-    const linuxDeps = steps(doc, "e2e").find((step) =>
-      (step.run ?? "").includes("apt-get install"),
+    const linuxInstall = steps(doc, "e2e").find(
+      (step) => step.run === "npx playwright install --with-deps chromium",
     );
-    expect(linuxDeps.if).toBe("runner.os == 'Linux'");
-    expect(linuxDeps.run).toContain("xvfb");
-    expect(linuxDeps.run).toContain("libgtk-3-0t64");
-    expect(linuxDeps.run).toContain("libnotify4");
-
-    const xvfbStep = steps(doc, "e2e").find((step) =>
-      (step.run ?? "").includes("xvfb-run -a npm run test:e2e"),
+    expect(linuxInstall.if).toBe("runner.os == 'Linux'");
+    const otherInstall = steps(doc, "e2e").find(
+      (step) => step.run === "npx playwright install chromium",
     );
-    expect(xvfbStep.if).toBe("runner.os == 'Linux'");
-    const nonLinuxStep = steps(doc, "e2e").find((step) => step.run === "npm run test:e2e");
-    expect(nonLinuxStep.if).toBe("runner.os != 'Linux'");
+    expect(otherInstall.if).toBe("runner.os != 'Linux'");
+    const testStep = steps(doc, "e2e").find((step) => step.run === "npm run test:e2e");
+    expect(testStep.if).toBeUndefined();
   });
 
-  it("caches Electron and Playwright before the steps that download them", () => {
+  it("caches Playwright before the steps that download it", () => {
     const doc = workflow("_e2e.yml");
     const list = steps(doc, "e2e");
     const cacheSteps = list
       .map((step, index) => ({ step, index }))
       .filter(({ step }) => step.uses === "actions/cache@v4");
-    expect(cacheSteps.map(({ step }) => step.with.path)).toEqual(
-      expect.arrayContaining([".cache/electron", ".cache/ms-playwright"]),
-    );
+    expect(cacheSteps.map(({ step }) => step.with.path)).toEqual([".cache/ms-playwright"]);
 
     const npmCi = list.findIndex((step) => step.run === "npm ci");
-    const electronCache = cacheSteps.find(({ step }) => step.with.path === ".cache/electron");
     const playwrightCache = cacheSteps.find(
       ({ step }) => step.with.path === ".cache/ms-playwright",
     );
     const playwrightInstall = list.findIndex((step) =>
-      (step.run ?? "").includes("npx playwright install"),
+      (step.run ?? "").startsWith("npx playwright install"),
     );
-    expect(electronCache.index).toBeLessThan(npmCi);
     expect(playwrightCache.index).toBeLessThan(playwrightInstall);
     expect(npmCi).toBeLessThan(playwrightInstall);
 
@@ -331,7 +323,7 @@ describe("e2e reusable workflow", () => {
     expect(JSON.stringify(doc)).not.toContain("secrets.");
     for (const step of steps(doc, "e2e")) {
       const run = step.run ?? "";
-      if (/apt-get|--with-deps|xvfb-run/.test(run)) {
+      if (/apt-get|--with-deps/.test(run)) {
         expect(step.if, run).toBe("runner.os == 'Linux'");
       }
     }
@@ -347,10 +339,10 @@ describe("e2e reusable workflow", () => {
     const index = list.indexOf(isolation);
     const npmCi = list.findIndex((step) => step.run === "npm ci");
     const build = list.findIndex((step) => step.run === "npm run build");
-    const nonLinuxTest = list.findIndex((step) => step.run === "npm run test:e2e");
+    const testStep = list.findIndex((step) => step.run === "npm run test:e2e");
     expect(index).toBeGreaterThan(npmCi);
     expect(index).toBeLessThan(build);
-    expect(index).toBeLessThan(nonLinuxTest);
+    expect(index).toBeLessThan(testStep);
   });
 });
 
@@ -390,11 +382,44 @@ describe("ci workflow", () => {
     );
     expect(advisory.with.os).toBe("${{ matrix.os }}");
     expect(advisory.with.advisory).toBe(true);
+
+    const desktopDoc = workflow("ci.yml");
+    const desktop = job("ci.yml", "desktop");
+    expect(desktop["runs-on"]).toBe("ubuntu-24.04");
+    const desktopList = steps(desktopDoc, "desktop");
+    expect(desktopList.some((step) => step.uses === "dtolnay/rust-toolchain@stable")).toBe(true);
+    expect(
+      desktopList.some(
+        (step) =>
+          step.uses === "Swatinem/rust-cache@v2" &&
+          step.with.workspaces.includes("apps/desktop/src-tauri"),
+      ),
+    ).toBe(true);
+    expect(
+      desktopList.some(
+        (step) => step.uses === "actions/cache@v4" && step.with.path === "apps/desktop/.cache/node",
+      ),
+    ).toBe(true);
+    const desktopLinuxDeps = desktopList.find((step) =>
+      (step.run ?? "").includes("apt-get install"),
+    );
+    expect(desktopLinuxDeps.run).toContain("libwebkit2gtk-4.1-dev");
+    expect(
+      desktopList.find((step) => (step.run ?? "").startsWith("npm run dist:desktop"))?.run,
+    ).toContain("--linux --x64");
+    expect(desktopList.find((step) => (step.run ?? "").startsWith("cargo test"))?.run).toContain(
+      "apps/desktop/src-tauri/Cargo.toml",
+    );
+    expect(
+      desktopList.some((step) =>
+        (step.run ?? "").includes("scripts/release-assets.mjs check-platform"),
+      ),
+    ).toBe(true);
   });
 });
 
 describe("desktop build reusable workflow", () => {
-  it("builds the four-platform matrix with conditional signing and caches", () => {
+  it("builds the four-platform matrix on Tauri with Rust and Node-sidecar caches", () => {
     const doc = workflow("release-desktop.yml");
     const build = job("release-desktop.yml", "build");
     const matrix = build.strategy.matrix.include;
@@ -431,27 +456,33 @@ describe("desktop build reusable workflow", () => {
       },
     ]);
 
-    const env = build.env;
-    expect(env.CSC_LINK).toContain("secrets.MAC_CSC_LINK");
-    expect(env.CSC_KEY_PASSWORD).toContain("secrets.MAC_CSC_KEY_PASSWORD");
-    expect(env.APPLE_ID).toContain("secrets.APPLE_ID");
-    expect(env.APPLE_APP_SPECIFIC_PASSWORD).toContain("secrets.APPLE_APP_SPECIFIC_PASSWORD");
-    expect(env.APPLE_TEAM_ID).toContain("secrets.APPLE_TEAM_ID");
-    expect(env.WIN_CSC_LINK).toContain("secrets.WIN_CSC_LINK");
-    expect(env.WIN_CSC_KEY_PASSWORD).toContain("secrets.WIN_CSC_KEY_PASSWORD");
-    // Empty secrets must resolve to empty strings (ad-hoc/unsigned), not fail.
-    expect(env.CSC_LINK).toContain("|| ''");
-    expect(env.WIN_CSC_LINK).toContain("|| ''");
+    // Tauri builds are unsigned/ad-hoc by default; old Electron-builder env vars
+    // must not linger in the workflow.
+    const text = JSON.stringify(doc);
+    expect(text).not.toMatch(/CSC_LINK|CSC_KEY_PASSWORD|electron-builder|electron_config_cache/);
+    expect(text).not.toContain("secrets.");
 
     const list = steps(doc, "build");
-    const cacheSteps = list.filter((step) => step.uses === "actions/cache@v4");
-    expect(cacheSteps.map((step) => step.with.path)).toEqual(
-      expect.arrayContaining([".cache/electron", ".cache/electron-builder"]),
+    const nodeCache = list.find(
+      (step) => step.uses === "actions/cache@v4" && step.with.path === "apps/desktop/.cache/node",
     );
+    expect(nodeCache).toBeTruthy();
+    expect(nodeCache.with.key).toContain("node-sidecar-20.19.6");
+    const rustCache = list.find((step) => step.uses === "Swatinem/rust-cache@v2");
+    expect(rustCache).toBeTruthy();
+    expect(rustCache.with.workspaces).toContain("apps/desktop/src-tauri");
+    const rustToolchain = list.find((step) => step.uses === "dtolnay/rust-toolchain@stable");
+    expect(rustToolchain).toBeTruthy();
+
     const npmCi = list.findIndex((step) => step.run === "npm ci");
-    for (const cacheStep of cacheSteps) {
-      expect(list.indexOf(cacheStep)).toBeLessThan(npmCi);
-    }
+    expect(list.indexOf(nodeCache)).toBeLessThan(npmCi);
+    expect(list.indexOf(rustCache)).toBeLessThan(npmCi);
+
+    const linuxDeps = list.find((step) => (step.run ?? "").includes("apt-get install"));
+    expect(linuxDeps.if).toBe("runner.os == 'Linux'");
+    expect(linuxDeps.run).toContain("libwebkit2gtk-4.1-dev");
+    expect(linuxDeps.run).toContain("libayatana-appindicator3-dev");
+    expect(linuxDeps.run).toContain("patchelf");
 
     const packageStep = list.find((step) => (step.run ?? "").startsWith("npm run dist:desktop"));
     expect(packageStep.run).toContain("${{ matrix.args }}");

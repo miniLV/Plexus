@@ -1,306 +1,286 @@
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import path from "node:path";
-import { DEFAULT_STAGE_DIR } from "./packaging.js";
-
-interface PackageManifest {
-  name?: string;
-  version?: string;
-  description?: string;
-  type?: string;
-  license?: string;
-  main?: string;
-  bin?: string | Record<string, string>;
-  dependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-}
-
-export interface DependencyCopy {
-  /** Forward-slash path relative to `node_modules` (e.g. `alpha/node_modules/gamma`). */
-  target: string;
-  /** Absolute source package directory. */
-  source: string;
-}
-
-export interface CollectDependencyOptions {
-  /** Package whose production dependencies should be collected. */
-  packageDir: string;
-  /** Root `node_modules` directory; dependencies outside it (workspace links) are skipped. */
-  nodeModulesRoot: string;
-}
-
-function readManifest(filePath: string): PackageManifest {
-  return JSON.parse(readFileSync(filePath, "utf8")) as PackageManifest;
-}
-
-function safeRealpath(target: string): string {
-  try {
-    return realpathSync(target);
-  } catch {
-    return path.resolve(target);
-  }
-}
-
 /**
- * Runtime packages pruned from the staged bundle. Next.js only needs its
- * optional SWC platform binaries for `next build`/`next dev`; the desktop
- * runtime ships prebuilt `.next` output and starts it with `next start`
- * (Next's own `next-server.js.nft.json` trace does not include SWC). Dropping
- * them saves ~120 MB per artifact.
- */
-function isPrunedRuntimePackage(packageName: string): boolean {
-  return packageName.startsWith("@next/swc-");
-}
-
-/** Type declarations, source maps, and build metadata are not loaded at runtime. */
-function shouldSkipBuildMetadataFile(filePath: string): boolean {
-  const basename = path.basename(filePath);
-  return (
-    basename.endsWith(".map") ||
-    basename.endsWith(".d.ts") ||
-    basename.endsWith(".d.mts") ||
-    basename.endsWith(".d.cts") ||
-    basename.endsWith(".tsbuildinfo")
-  );
-}
-
-function isInside(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
-}
-
-/** Node-style `node_modules` lookup without package `exports` restrictions. */
-function resolvePackageDir(packageName: string, fromDir: string): string | null {
-  let current = path.resolve(fromDir);
-  while (true) {
-    if (path.basename(current) !== "node_modules") {
-      const candidate = path.join(current, "node_modules", ...packageName.split("/"));
-      if (existsSync(path.join(candidate, "package.json"))) return candidate;
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return null;
-    current = parent;
-  }
-}
-
-/**
- * Walk the production dependency closure of `packageDir` and return the
- * packages that must be copied under the staged `node_modules` directory.
+ * Stage the Next.js standalone dashboard for the Tauri desktop shell.
  *
- * Workspace/linked packages that resolve outside `nodeModulesRoot` are skipped:
- * the desktop runtime stages the CLI's workspace packages explicitly.
+ * The Tauri config bundles `resources/plexus` to `$RESOURCE/plexus` and the
+ * Rust shell starts `<runtime>/apps/web/server.js` with the bundled Node
+ * sidecar. The staging layout therefore preserves the monorepo-relative
+ * structure Next emits in `apps/web/.next/standalone`:
+ *
+ * ```text
+ * src-tauri/resources/plexus/
+ * ├── apps/web/server.js
+ * ├── apps/web/.next/{BUILD_ID,server,static,...}
+ * ├── apps/web/public/
+ * ├── node_modules/           # minimal standalone closure (sharp/@img pruned)
+ * └── package.json           # standalone trace root manifest
+ * ```
+ *
+ * `next build` does not copy `static/` or `public/` into the standalone tree,
+ * so staging overlays both from the canonical `apps/web` build output. The
+ * unused image optimizer (`sharp` + `@img`) is pruned: Plexus has no
+ * `next/image` optimization path, and removing it keeps the bundled runtime
+ * small and platform-independent.
  */
-export function collectProductionDependencyCopies(
-  options: CollectDependencyOptions,
-): DependencyCopy[] {
-  const packageDir = path.resolve(options.packageDir);
-  const nodeModulesRoot = safeRealpath(options.nodeModulesRoot);
-  const result = new Map<string, string>();
-  const seen = new Set<string>([packageDir]);
+import { type Dirent, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import path from "node:path";
+import { summarizeDirectory, toPosixPath } from "./fs-utils.js";
 
-  const queue: Array<{ dir: string; manifest: PackageManifest }> = [
-    { dir: packageDir, manifest: readManifest(path.join(packageDir, "package.json")) },
-  ];
+/** Stage directory, relative to `apps/desktop`. */
+export const DEFAULT_STAGE_DIR = "src-tauri/resources/plexus";
 
-  for (let index = 0; index < queue.length; index += 1) {
-    const current = queue[index];
-    const required = current.manifest.dependencies ?? {};
-    const optional = current.manifest.optionalDependencies ?? {};
-    const names = [
-      ...Object.keys(required),
-      ...Object.keys(optional).filter((name) => !(name in required)),
-    ];
+/** Image-optimizer packages pruned from the staged standalone runtime. */
+export const PRUNED_IMAGE_OPTIMIZER_PACKAGES = ["node_modules/@img", "node_modules/sharp"] as const;
 
-    for (const name of names) {
-      if (isPrunedRuntimePackage(name)) continue;
-      const resolved = resolvePackageDir(name, current.dir);
-      if (!resolved) {
-        if (name in required) {
-          throw new Error(
-            `Missing production dependency "${name}" required by ${current.dir}. Run "npm ci" at the repository root.`,
-          );
-        }
-        continue;
-      }
-
-      const real = safeRealpath(resolved);
-      // Linked/workspace packages live outside node_modules and are staged
-      // separately (plexus-agent-config-core / plexus-agent-config-web).
-      if (!isInside(nodeModulesRoot, real)) continue;
-      if (seen.has(real)) continue;
-      seen.add(real);
-
-      const target = path.relative(nodeModulesRoot, real).split(path.sep).join("/");
-      result.set(target, real);
-      queue.push({ dir: real, manifest: readManifest(path.join(real, "package.json")) });
-    }
+export class StageRuntimeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StageRuntimeError";
   }
-
-  return [...result.entries()].map(([target, source]) => ({ target, source }));
 }
 
 export interface StageRuntimeOptions {
+  /** Repository root containing `apps/web`. */
   repoRoot: string;
+  /** `apps/desktop` workspace directory. */
   appDir: string;
-  /** Defaults to `<appDir>/.packaging/resources/plexus`. */
+  /** Defaults to `<appDir>/src-tauri/resources/plexus`. */
   stageDir?: string;
   log?: (message: string) => void;
 }
 
 export interface StageRuntimeResult {
   stageDir: string;
-  dependencies: number;
+  files: number;
+  bytes: number;
+  /** Paths pruned from the staged tree, relative to `stageDir` (posix). */
+  pruned: string[];
 }
 
-const NEXT_SKIPPED_ENTRIES = new Set([
-  "cache",
-  "types",
-  "diagnostics",
-  "trace",
-  "trace-build",
-  "dev",
-  "standalone",
-]);
+const REQUIRED_STANDALONE_FILES = ["apps/web/server.js"] as const;
+const REQUIRED_STAGED_FILES = [
+  "apps/web/server.js",
+  "apps/web/.next/BUILD_ID",
+  "node_modules/next/package.json",
+] as const;
+const REQUIRED_STAGED_DIRECTORIES = [
+  "apps/web/.next/static",
+  "apps/web/public",
+  "node_modules",
+] as const;
 
-const NEXT_RUNTIME_DIRS = new Set(["server", "static", "node_modules"]);
-
-/**
- * Copy only what `next start` needs from `.next/`: top-level manifests plus
- * `server/` and `static/`. Build caches and type output are dropped.
- */
-function copyNextBuild(sourceNext: string, destinationNext: string): void {
-  mkdirSync(destinationNext, { recursive: true });
-  for (const entry of readdirSync(sourceNext, { withFileTypes: true })) {
-    if (entry.name === ".DS_Store" || NEXT_SKIPPED_ENTRIES.has(entry.name)) continue;
-    const source = path.join(sourceNext, entry.name);
-    const destination = path.join(destinationNext, entry.name);
-    if (entry.isDirectory()) {
-      if (NEXT_RUNTIME_DIRS.has(entry.name)) {
-        cpSync(source, destination, {
-          recursive: true,
-          filter: (sourcePath) => !shouldSkipBuildMetadataFile(sourcePath),
-        });
-      }
-    } else if (entry.isFile() && !shouldSkipBuildMetadataFile(source)) {
-      cpSync(source, destination);
-    }
+function isDirectory(target: string): boolean {
+  try {
+    return statSync(target).isDirectory();
+  } catch {
+    return false;
   }
 }
 
-function copyRuntimeManifest(cliManifest: PackageManifest, destination: string): void {
-  const manifest = {
-    name: cliManifest.name,
-    version: cliManifest.version,
-    description: cliManifest.description,
-    type: cliManifest.type ?? "module",
-    license: cliManifest.license,
-    main: cliManifest.main,
-    bin: cliManifest.bin,
-    dependencies: cliManifest.dependencies,
-  };
-  writeFileSync(destination, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+function isFile(target: string): boolean {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function relativeToRepo(repoRoot: string, target: string): string {
+  const relative = path.relative(repoRoot, target);
+  return relative && !relative.startsWith("..") ? relative : target;
+}
+
+interface StandaloneInputs {
+  standaloneDir: string;
+  staticDir: string;
+  publicDir: string;
 }
 
 /**
- * Build the self-contained Plexus runtime staged for packaging:
- *
- * ```text
- * <stageDir>/                         # becomes <resources>/plexus
- * ├── package.json                    # CLI manifest ("type": "module")
- * ├── dist/                           # built CLI: bin.js, start.js, skills.js
- * └── node_modules/
- *     ├── plexus-agent-config-core/   # built core workspace package
- *     ├── plexus-agent-config-web/    # built Next.js dashboard
- *     └── ...                         # CLI production dependency closure
- * ```
- *
- * The CLI resolves the dashboard through `plexus-agent-config-web`, which is
- * why the workspace packages are placed under `node_modules` rather than
- * rewriting compiled imports.
+ * Validate the build outputs staging depends on before touching the stage
+ * directory. Errors name the exact missing path and the command that produces
+ * it so a stale or non-standalone build never ships a broken app.
+ */
+function resolveStandaloneInputs(repoRoot: string, webDir: string): StandaloneInputs {
+  const standaloneDir = path.join(webDir, ".next", "standalone");
+  const staticDir = path.join(webDir, ".next", "static");
+  const publicDir = path.join(webDir, "public");
+  const problems: string[] = [];
+
+  if (!isDirectory(standaloneDir)) {
+    problems.push(
+      `Next.js standalone output is missing at ${relativeToRepo(repoRoot, standaloneDir)}. Run "npm run build" (or "npm run build -w plexus-agent-config-web") at the repository root; apps/web/next.config.mjs must set output: "standalone".`,
+    );
+  } else {
+    for (const relative of REQUIRED_STANDALONE_FILES) {
+      if (!isFile(path.join(standaloneDir, ...relative.split("/")))) {
+        const singleAppEntry = path.join(standaloneDir, "server.js");
+        if (relative === "apps/web/server.js" && isFile(singleAppEntry)) {
+          problems.push(
+            `Next.js standalone output uses a single-app layout (${relativeToRepo(repoRoot, singleAppEntry)}) instead of the expected monorepo layout (apps/web/server.js). Keep outputFileTracingRoot at the repository root and rerun "npm run build".`,
+          );
+        } else {
+          problems.push(
+            `Next.js standalone output at ${relativeToRepo(repoRoot, standaloneDir)} is missing ${relative}; rerun "npm run build" after checking apps/web/next.config.mjs.`,
+          );
+        }
+      }
+    }
+    if (!isDirectory(path.join(standaloneDir, "node_modules"))) {
+      problems.push(
+        `Next.js standalone output at ${relativeToRepo(repoRoot, standaloneDir)} has no node_modules directory; rerun "npm run build".`,
+      );
+    }
+  }
+
+  if (!isDirectory(staticDir)) {
+    problems.push(
+      `Next.js static assets are missing at ${relativeToRepo(repoRoot, staticDir)}. Run "npm run build" at the repository root.`,
+    );
+  }
+  if (!isDirectory(publicDir)) {
+    problems.push(
+      `Dashboard public assets are missing at ${relativeToRepo(repoRoot, publicDir)} (expected favicon and docs assets). Restore apps/web/public and rerun "npm run build".`,
+    );
+  }
+
+  if (problems.length > 0) {
+    throw new StageRuntimeError(
+      `Cannot stage the desktop runtime:\n  - ${problems.join("\n  - ")}`,
+    );
+  }
+  return { standaloneDir, staticDir, publicDir };
+}
+
+function skipBuildMetadata(sourcePath: string): boolean {
+  return path.basename(sourcePath) !== ".DS_Store";
+}
+
+function replaceDirectory(source: string, destination: string): void {
+  rmSync(destination, { recursive: true, force: true });
+  mkdirSync(path.dirname(destination), { recursive: true });
+  cpSync(source, destination, { recursive: true, dereference: true, filter: skipBuildMetadata });
+}
+
+/**
+ * Find every `sharp` / `@img` package directory under the staged tree,
+ * including nested `node_modules` (for example `node_modules/next/node_modules`).
+ * Returns paths relative to `rootDir` in posix form, sorted for stable logs.
+ */
+export function findImageOptimizerPackages(rootDir: string): string[] {
+  const found: string[] = [];
+  const visit = (dir: string): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      // Hidden directories (.bin, .cache, ...) are not package locations.
+      if (entry.name.startsWith(".")) continue;
+      const fullPath = path.join(dir, entry.name);
+      // Match by name before the directory check so symlinked packages are
+      // pruned too; npm standalone output normally materializes real dirs.
+      if (
+        path.basename(dir) === "node_modules" &&
+        (entry.name === "sharp" || entry.name === "@img")
+      ) {
+        found.push(toPosixPath(path.relative(rootDir, fullPath)));
+        continue;
+      }
+      if (entry.isDirectory()) visit(fullPath);
+    }
+  };
+  visit(rootDir);
+  return found.sort();
+}
+
+/** Remove unused image optimizer packages from the staged runtime. */
+export function pruneImageOptimizerPackages(stageDir: string): string[] {
+  const targets = findImageOptimizerPackages(stageDir);
+  for (const relativePath of targets) {
+    rmSync(path.join(stageDir, ...relativePath.split("/")), { recursive: true, force: true });
+  }
+  return targets;
+}
+
+/**
+ * Assert the staged tree has everything the Rust shell needs and nothing that
+ * staging promises to prune.
+ */
+export function validateStagedRuntime(stageDir: string): void {
+  const problems: string[] = [];
+  for (const relativePath of REQUIRED_STAGED_FILES) {
+    const fullPath = path.join(stageDir, ...relativePath.split("/"));
+    if (!isFile(fullPath)) problems.push(`missing required file ${relativePath}`);
+  }
+  for (const relativePath of REQUIRED_STAGED_DIRECTORIES) {
+    const fullPath = path.join(stageDir, ...relativePath.split("/"));
+    if (!isDirectory(fullPath)) {
+      problems.push(`missing required directory ${relativePath}`);
+      continue;
+    }
+    if (relativePath !== "node_modules") {
+      try {
+        if (readdirSync(fullPath).length === 0)
+          problems.push(`required directory is empty: ${relativePath}`);
+      } catch {
+        problems.push(`required directory is unreadable: ${relativePath}`);
+      }
+    }
+  }
+  for (const relativePath of findImageOptimizerPackages(stageDir)) {
+    problems.push(`image optimizer package was not pruned: ${relativePath}`);
+  }
+  if (problems.length > 0) {
+    throw new StageRuntimeError(
+      `Staged desktop runtime at ${stageDir} is incomplete or invalid:\n  - ${problems.join("\n  - ")}`,
+    );
+  }
+}
+
+/**
+ * Copy the Next standalone runtime into `src-tauri/resources/plexus`, overlay
+ * `apps/web/.next/static` and `apps/web/public`, prune `sharp`/`@img`, and
+ * validate the result.
  */
 export function stageDesktopRuntime(options: StageRuntimeOptions): StageRuntimeResult {
   const repoRoot = path.resolve(options.repoRoot);
   const appDir = path.resolve(options.appDir);
   const stageDir = path.resolve(options.stageDir ?? path.join(appDir, DEFAULT_STAGE_DIR));
   const log = options.log ?? (() => undefined);
-
-  const cliDir = path.join(repoRoot, "packages", "cli");
-  const coreDir = path.join(repoRoot, "packages", "core");
   const webDir = path.join(repoRoot, "apps", "web");
 
-  const required: Array<{ label: string; file: string }> = [
-    { label: "CLI manifest", file: path.join(cliDir, "package.json") },
-    { label: "built CLI", file: path.join(cliDir, "dist", "bin.js") },
-    { label: "core manifest", file: path.join(coreDir, "package.json") },
-    { label: "built core", file: path.join(coreDir, "dist", "index.js") },
-    { label: "web manifest", file: path.join(webDir, "package.json") },
-    { label: "built dashboard", file: path.join(webDir, ".next", "BUILD_ID") },
-  ];
-  const missing = required
-    .filter((entry) => !existsSync(entry.file))
-    .map((entry) => `${entry.label} (${path.relative(repoRoot, entry.file)})`);
-  if (missing.length > 0) {
-    throw new Error(
-      `Cannot stage the desktop runtime; missing build outputs: ${missing.join(", ")}. Run "npm run build" at the repository root first.`,
-    );
-  }
+  const { standaloneDir, staticDir, publicDir } = resolveStandaloneInputs(repoRoot, webDir);
 
   rmSync(stageDir, { recursive: true, force: true });
-  mkdirSync(path.join(stageDir, "node_modules"), { recursive: true });
+  mkdirSync(stageDir, { recursive: true });
 
-  // CLI entry + manifest.
-  cpSync(path.join(cliDir, "dist"), path.join(stageDir, "dist"), {
+  // 1. Monorepo-relative standalone tree (apps/web/server.js, minimal node_modules).
+  cpSync(standaloneDir, stageDir, {
     recursive: true,
-    filter: (sourcePath) => !shouldSkipBuildMetadataFile(sourcePath),
+    dereference: true,
+    filter: skipBuildMetadata,
   });
-  const cliManifest = readManifest(path.join(cliDir, "package.json"));
-  copyRuntimeManifest(cliManifest, path.join(stageDir, "package.json"));
 
-  // Workspace packages resolved as bare imports by the CLI/dashboard.
-  const coreStage = path.join(stageDir, "node_modules", "plexus-agent-config-core");
-  cpSync(path.join(coreDir, "dist"), path.join(coreStage, "dist"), {
-    recursive: true,
-    filter: (sourcePath) => !shouldSkipBuildMetadataFile(sourcePath),
-  });
-  cpSync(path.join(coreDir, "package.json"), path.join(coreStage, "package.json"));
+  // 2. `next build` leaves static/public out of `.next/standalone`; overlay the
+  //    canonical assets so the staged server can serve CSS/JS chunks and public files.
+  replaceDirectory(staticDir, path.join(stageDir, "apps", "web", ".next", "static"));
+  replaceDirectory(publicDir, path.join(stageDir, "apps", "web", "public"));
 
-  const webStage = path.join(stageDir, "node_modules", "plexus-agent-config-web");
-  mkdirSync(webStage, { recursive: true });
-  cpSync(path.join(webDir, "package.json"), path.join(webStage, "package.json"));
-  if (existsSync(path.join(webDir, "next.config.mjs"))) {
-    cpSync(path.join(webDir, "next.config.mjs"), path.join(webStage, "next.config.mjs"));
-  }
-  if (existsSync(path.join(webDir, "public"))) {
-    cpSync(path.join(webDir, "public"), path.join(webStage, "public"), { recursive: true });
-  }
-  copyNextBuild(path.join(webDir, ".next"), path.join(webStage, ".next"));
+  // 3. Drop the unused image optimizer native packages.
+  const pruned = pruneImageOptimizerPackages(stageDir);
 
-  // CLI production dependency closure (Next.js, React, Radix, core deps, ...).
-  const dependencies = collectProductionDependencyCopies({
-    packageDir: cliDir,
-    nodeModulesRoot: path.join(repoRoot, "node_modules"),
-  });
-  for (const { target, source } of dependencies) {
-    const destination = path.join(stageDir, "node_modules", ...target.split("/"));
-    mkdirSync(path.dirname(destination), { recursive: true });
-    cpSync(source, destination, {
-      recursive: true,
-      filter: (sourcePath) =>
-        // Nested node_modules are staged explicitly as their own targets.
-        path.basename(sourcePath) !== "node_modules" && !shouldSkipBuildMetadataFile(sourcePath),
-    });
-  }
+  // 4. Never leave a half-valid stage behind.
+  validateStagedRuntime(stageDir);
 
+  const summary = summarizeDirectory(stageDir);
+  const relativeStage = relativeToRepo(repoRoot, stageDir);
+  const prunedSummary =
+    pruned.length > 0 ? `; pruned ${pruned.join(", ")}` : "; no sharp/@img packages found";
   log(
-    `staged runtime at ${path.relative(repoRoot, stageDir)} (${dependencies.length} runtime packages)`,
+    `staged desktop runtime at ${relativeStage} (${summary.files} files, ${(summary.bytes / (1024 * 1024)).toFixed(1)} MB${prunedSummary})`,
   );
-  return { stageDir, dependencies: dependencies.length };
+
+  return { stageDir, files: summary.files, bytes: summary.bytes, pruned };
 }

@@ -37,9 +37,9 @@ jobs:
       node: ${{ matrix.node }}
       advisory: ${{ matrix.advisory }}
 
-  # Required browser E2E + Electron smoke gate on Linux under Xvfb.
+  # Required browser E2E gate on Linux (Skills updates + MCP agent overrides).
   e2e:
-    name: e2e + Electron smoke (ubuntu-24.04 / node 22.x)
+    name: e2e browser (ubuntu-24.04 / node 22.x)
     permissions:
       contents: read
     uses: ./.github/workflows/_e2e.yml
@@ -47,11 +47,11 @@ jobs:
       os: ubuntu-24.04
       node: "22.x"
 
-  # Advisory cross-platform E2E signal. Hosted macOS/Windows runners can expose
-  # tray/display/symlink quirks; keep the signal visible without making the
+  # Advisory cross-platform browser E2E signal. Hosted macOS/Windows runners can
+  # expose display/symlink quirks; keep the signal visible without making the
   # best-effort Windows platform a required gate.
   e2e-advisory:
-    name: e2e advisory (${{ matrix.os }} / node 22.x)
+    name: e2e advisory browser (${{ matrix.os }} / node 22.x)
     permissions:
       contents: read
     strategy:
@@ -63,3 +63,72 @@ jobs:
       os: ${{ matrix.os }}
       node: "22.x"
       advisory: true
+
+  # Tauri desktop build + Rust tests on Linux. This is the CI compile gate for
+  # the Rust shell that release-desktop.yml packages on all four platforms.
+  desktop:
+    name: tauri desktop (ubuntu-24.04 / node 22.x)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/desktop/src-tauri -> target"
+          cache-on-failure: true
+
+      - name: Cache Node sidecar downloads
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/.cache/node
+          key: node-sidecar-20.19.6-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/src/node.ts', 'apps/desktop/src/targets.ts') }}
+          restore-keys: |
+            node-sidecar-20.19.6-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and package Tauri app (Linux x64)
+        run: npm run dist:desktop -- --linux --x64
+
+      - name: Run Tauri shell tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+      - name: Verify Linux release artifacts
+        run: >-
+          node scripts/release-assets.mjs check-platform
+          --version "$(node -p 'require("./package.json").version')"
+          --platform linux
+          --arch x64
+          --dir apps/desktop/release
