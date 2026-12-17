@@ -117,7 +117,7 @@ export function killProcessTree(pid: number, signal: NodeJS.Signals = "SIGTERM")
 
 /**
  * Best-effort cleanup for a server that still holds the test port after a
- * crashed Electron run. Cross-platform (lsof on macOS/Linux, netstat on
+ * crashed E2E run. Cross-platform (lsof on macOS/Linux, netstat on
  * Windows); it is only a safety net for the happy-path graceful quit.
  */
 export function killPortOwners(port: number): void {

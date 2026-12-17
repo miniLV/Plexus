@@ -35,8 +35,8 @@ MCP servers use the same unified-by-default pattern: per-agent switches live und
 **Agent overrides**, and MCP has no upstream version source so it has no Update
 action. Local edits are protected unless you confirm them (or pass `--force`). See the
 [Skill Updates section](https://github.com/miniLV/Plexus/blob/master/README.en.md#one-click-skill-updates) for the
-full flow. The desktop app (macOS menu bar / Windows and Linux tray) opens the
-same dashboard and store; installers are on the
+full flow. The Tauri desktop app (macOS menu bar / Windows and Linux tray) opens
+the same dashboard and store; installers are on the
 [latest GitHub release](https://github.com/miniLV/Plexus/releases/latest).
 
 ## What it does

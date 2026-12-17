@@ -32,8 +32,10 @@ import {
   shouldSkipPublish,
 } from "./release-npm-lib.mjs";
 import {
+  CARGO_MANIFEST,
   VERSIONED_MANIFESTS,
   findInternalPinMismatches,
+  readCargoPackageVersion,
   readWorkspaceVersions,
 } from "./version-files.mjs";
 
@@ -152,6 +154,14 @@ function checkPreflight(version) {
 
   for (const [path, packageVersion] of packageVersions()) {
     assert(packageVersion === version, `${path} is ${packageVersion}, expected ${version}`);
+  }
+
+  const cargoVersion = readCargoPackageVersion(ROOT);
+  if (cargoVersion !== null) {
+    assert(
+      cargoVersion === version,
+      `${CARGO_MANIFEST} is ${cargoVersion}, expected ${version}; run the version bump for the Tauri crate too`,
+    );
   }
 
   const pinMismatches = findInternalPinMismatches(ROOT, version, { skipMissingManifests: true });

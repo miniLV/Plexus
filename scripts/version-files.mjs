@@ -24,8 +24,19 @@ export const WORKSPACE_MANIFESTS = [
 /** Root + workspace manifests that carry the shared version. */
 export const VERSIONED_MANIFESTS = [ROOT_MANIFEST, ...WORKSPACE_MANIFESTS];
 
+/** Rust shell manifest/lockfile whose package version must match the release. */
+export const CARGO_MANIFEST = "apps/desktop/src-tauri/Cargo.toml";
+export const CARGO_LOCKFILE = "apps/desktop/src-tauri/Cargo.lock";
+export const CARGO_PACKAGE_NAME = "plexus";
+
 /** Files updated by `scripts/bump.mjs` and committed by `release-commit.mjs`. */
-export const RELEASE_FILES = [ROOT_MANIFEST, LOCKFILE, ...WORKSPACE_MANIFESTS];
+export const RELEASE_FILES = [
+  ROOT_MANIFEST,
+  LOCKFILE,
+  ...WORKSPACE_MANIFESTS,
+  CARGO_MANIFEST,
+  CARGO_LOCKFILE,
+];
 
 /**
  * Internal workspace dependencies pinned to the exact monorepo version.
@@ -36,11 +47,6 @@ export const INTERNAL_PINS = [
     manifest: "apps/web/package.json",
     field: "dependencies",
     dependency: "plexus-agent-config-core",
-  },
-  {
-    manifest: "apps/desktop/package.json",
-    field: "dependencies",
-    dependency: "plexus-agent-config",
   },
   {
     manifest: "packages/cli/package.json",
@@ -56,6 +62,18 @@ export const INTERNAL_PINS = [
 
 export function readManifest(rootDir, manifestPath) {
   return JSON.parse(readFileSync(resolve(rootDir, manifestPath), "utf8"));
+}
+
+/**
+ * Read the `[package] version` from the Tauri Rust manifest, or null when the
+ * manifest is absent (older tags predating the Tauri migration).
+ */
+export function readCargoPackageVersion(rootDir, manifestPath = CARGO_MANIFEST) {
+  const file = resolve(rootDir, manifestPath);
+  if (!existsSync(file)) return null;
+  const text = readFileSync(file, "utf8");
+  const match = /^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m.exec(text);
+  return match ? match[1] : null;
 }
 
 /** Versions for every versioned manifest, in `VERSIONED_MANIFESTS` order. */
@@ -75,6 +93,12 @@ export function findVersionDrift(rootDir) {
     if (actual !== rootVersion) {
       drift.push({ manifest: manifestPath, actual, expected: rootVersion });
     }
+  }
+  // Tauri's Cargo package version is written into binary metadata and checked
+  // by the desktop packaging script; keep it in lockstep with package.json.
+  const cargoVersion = readCargoPackageVersion(rootDir);
+  if (cargoVersion !== null && cargoVersion !== rootVersion) {
+    drift.push({ manifest: CARGO_MANIFEST, actual: cargoVersion, expected: rootVersion });
   }
   return { rootVersion, drift };
 }

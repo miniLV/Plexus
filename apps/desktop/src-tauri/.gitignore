@@ -1,0 +1,6 @@
+# Generated Tauri build output and staged runtime/sidecar artifacts.
+# These are produced by scripts/stage + tauri build and must not be committed.
+/target/
+/gen/
+/resources/
+/binaries/

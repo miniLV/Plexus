@@ -1,17 +1,19 @@
 import { defineConfig } from "@playwright/test";
 
 /**
- * Browser-level Skills update flow and Electron desktop smoke tests.
+ * Browser-level dashboard E2E tests (Skills updates + MCP agent overrides).
  *
  * These run against production build artifacts (`npm run build`) and are kept
- * out of `npm run verify` so release/publish workflows do not need Chromium,
- * Xvfb, or a display. Run them with `npm run test:e2e` (or `npm run test:all`).
+ * out of `npm run verify` so release/publish workflows do not need Chromium.
+ * Run them with `npm run test:e2e` (or `npm run test:all`). Desktop shell
+ * coverage lives in the Tauri/Rust tests and desktop smoke scripts instead of
+ * Playwright.
  */
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
-  // The Electron smoke test starts a real dashboard server on an isolated port;
-  // run projects serially so ports/processes never overlap.
+  // Web E2E starts a real dashboard server on an isolated port; keep runs
+  // serial so ports/processes never overlap.
   workers: 1,
   retries: 0,
   forbidOnly: Boolean(process.env.CI),
@@ -29,10 +31,6 @@ export default defineConfig({
         browserName: "chromium",
         locale: "en-US",
       },
-    },
-    {
-      name: "desktop",
-      testMatch: /desktop\/.*\.spec\.ts/,
     },
   ],
 });

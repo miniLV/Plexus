@@ -63,8 +63,8 @@ export function assertReleaseVersion(version) {
 
 /**
  * The 7 desktop artifacts produced by the 4-platform release matrix for a
- * version. Keep this list in sync with `apps/desktop/src/packaging.ts`
- * artifactName templates and `docs/desktop-release.md`.
+ * version. Keep this list in sync with `apps/desktop/scripts/package.mjs`
+ * (Tauri build outputs) and `docs/desktop-release.md`.
  */
 export function expectedDesktopArtifacts(version) {
   assertReleaseVersion(version);
@@ -308,7 +308,7 @@ export async function verifyReleaseChecksums({ version, dir, checksumsPath }) {
 
 /**
  * Assert the expected artifacts for one matrix entry exist and are non-empty.
- * Extra files (electron-builder metadata such as `.blockmap`/`latest*.yml`) are
+ * Extra files (bundler metadata such as `.blockmap`/`latest*.yml`) are
  * allowed in `apps/desktop/release` and ignored.
  */
 export async function checkPlatformArtifacts({ version, platform, arch, dir }) {

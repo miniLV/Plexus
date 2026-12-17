@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for the Plexus main window. The embedded loading page does not call the Tauri JS API; this keeps the core defaults available for future UI work.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

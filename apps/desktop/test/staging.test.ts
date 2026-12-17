@@ -1,254 +1,336 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { collectProductionDependencyCopies, stageDesktopRuntime } from "../src/staging.js";
+import {
+  DEFAULT_STAGE_DIR,
+  StageRuntimeError,
+  findImageOptimizerPackages,
+  pruneImageOptimizerPackages,
+  stageDesktopRuntime,
+  validateStagedRuntime,
+} from "../src/staging.js";
+import { cleanupTempDirs, makeTempDir, writeFile, writeJson } from "./helpers.js";
 
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+interface FixtureOptions {
+  standalone?: boolean;
+  serverEntry?: "monorepo" | "single-app" | "missing";
+  nodeModules?: boolean;
+  sharp?: boolean;
+  staticDir?: boolean;
+  publicDir?: boolean;
 }
 
-function writeFile(filePath: string, contents = ""): void {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, contents, "utf8");
-}
+function createRepoFixture(options: FixtureOptions = {}) {
+  const repoRoot = makeTempDir("plexus-stage-repo-");
+  const appDir = path.join(repoRoot, "apps", "desktop");
+  const webDir = path.join(repoRoot, "apps", "web");
+  mkdirSync(appDir, { recursive: true });
+  writeJson(path.join(webDir, "package.json"), {
+    name: "plexus-agent-config-web",
+    version: "1.2.3",
+  });
 
-function writeJson(filePath: string, value: unknown): void {
-  writeFile(path.join(filePath, "package.json"), `${JSON.stringify(value, null, 2)}\n`);
-}
+  // Canonical build outputs that staging overlays onto the standalone tree.
+  writeFile(path.join(webDir, ".next", "BUILD_ID"), "build-123\n");
+  writeFile(path.join(webDir, ".next", "static", "chunks", "app.js"), "canonical-static");
+  writeFile(path.join(webDir, ".next", "static", "css", "app.css"), "canonical-css");
+  writeFile(path.join(webDir, "public", "favicon.svg"), "<svg/>");
+  writeFile(path.join(webDir, "public", "architecture", "map.html"), "map");
 
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-describe("collectProductionDependencyCopies", () => {
-  it("collects runtime dependencies, nested versions, and skips dev/peer/optional gaps", () => {
-    const root = makeTempDir("plexus-deps-");
-    const cliDir = path.join(root, "packages", "cli");
-    writeJson(cliDir, {
-      name: "plexus-agent-config",
-      version: "1.2.3",
-      dependencies: { alpha: "1", "@scope/beta": "1" },
-    });
-
-    const modules = path.join(root, "node_modules");
-    writeJson(path.join(modules, "alpha"), {
-      name: "alpha",
-      dependencies: { gamma: "1" },
-      optionalDependencies: { "optional-missing": "1" },
-      devDependencies: { "dev-only": "1" },
-      peerDependencies: { "peer-only": "1" },
-    });
-    writeFile(path.join(modules, "alpha", "index.js"), "export default 1;\n");
-    writeJson(path.join(modules, "alpha", "node_modules", "gamma"), {
-      name: "gamma",
-      version: "2.0.0",
-      dependencies: { alpha: "1" },
-    });
-    writeJson(path.join(modules, "@scope", "beta"), {
-      name: "@scope/beta",
-      dependencies: { gamma: "1" },
-    });
-    writeJson(path.join(modules, "gamma"), { name: "gamma", version: "1.0.0" });
-    writeJson(path.join(modules, "dev-only"), { name: "dev-only" });
-    writeJson(path.join(modules, "peer-only"), { name: "peer-only" });
-
-    const copies = collectProductionDependencyCopies({
-      packageDir: cliDir,
-      nodeModulesRoot: modules,
-    });
-    const targets = Object.fromEntries(copies.map((copy) => [copy.target, copy.source]));
-
-    expect(Object.keys(targets).sort()).toEqual([
-      "@scope/beta",
-      "alpha",
-      "alpha/node_modules/gamma",
-      "gamma",
-    ]);
-    expect(targets.alpha).toBe(realpathSync(path.join(modules, "alpha")));
-    expect(targets["@scope/beta"]).toBe(realpathSync(path.join(modules, "@scope", "beta")));
-    expect(targets["alpha/node_modules/gamma"]).toBe(
-      realpathSync(path.join(modules, "alpha", "node_modules", "gamma")),
+  const standaloneDir = path.join(webDir, ".next", "standalone");
+  if (options.standalone !== false) {
+    if (options.serverEntry === "single-app") {
+      writeFile(path.join(standaloneDir, "server.js"), "// single-app standalone server\n");
+    } else if (options.serverEntry !== "missing") {
+      writeFile(path.join(standaloneDir, "apps", "web", "server.js"), "// standalone server\n");
+    }
+    writeFile(path.join(standaloneDir, "apps", "web", ".next", "BUILD_ID"), "build-123\n");
+    writeFile(
+      path.join(standaloneDir, "apps", "web", ".next", "server", "app", "page.js"),
+      "server-chunk",
     );
-    expect(targets.gamma).toBe(realpathSync(path.join(modules, "gamma")));
-  });
-
-  it("throws when a required production dependency is missing", () => {
-    const root = makeTempDir("plexus-deps-missing-");
-    const cliDir = path.join(root, "packages", "cli");
-    writeJson(cliDir, {
-      name: "plexus-agent-config",
-      dependencies: { "not-installed": "1" },
+    writeJson(path.join(standaloneDir, "package.json"), { name: "plexus-agent-config-monorepo" });
+    writeJson(path.join(standaloneDir, "apps", "web", "package.json"), {
+      name: "plexus-agent-config-web",
     });
-    mkdirSync(path.join(root, "node_modules"), { recursive: true });
 
-    expect(() =>
-      collectProductionDependencyCopies({
-        packageDir: cliDir,
-        nodeModulesRoot: path.join(root, "node_modules"),
-      }),
-    ).toThrow(/not-installed/);
-  });
-});
+    if (options.nodeModules !== false) {
+      writeJson(path.join(standaloneDir, "node_modules", "next", "package.json"), {
+        name: "next",
+        version: "16.0.0",
+      });
+      writeFile(path.join(standaloneDir, "node_modules", "next", "dist", "index.js"), "next");
+      writeFile(path.join(standaloneDir, "node_modules", "react", "index.js"), "react");
+      if (options.sharp !== false) {
+        writeFile(path.join(standaloneDir, "node_modules", "sharp", "lib", "index.js"), "sharp");
+        writeFile(
+          path.join(standaloneDir, "node_modules", "@img", "sharp-darwin-arm64", "index.js"),
+          "img",
+        );
+        writeFile(path.join(standaloneDir, "node_modules", "@img", "colour", "index.js"), "colour");
+        writeFile(
+          path.join(standaloneDir, "node_modules", "next", "node_modules", "sharp", "index.js"),
+          "nested-sharp",
+        );
+      }
+    }
+
+    // Build leftovers that the overlay/clean stage must discard.
+    writeFile(path.join(standaloneDir, "apps", "web", ".next", "static", "stale.js"), "stale");
+    writeFile(
+      path.join(standaloneDir, "apps", "web", "public", "public", "favicon.svg"),
+      "nested-public",
+    );
+    writeFile(path.join(standaloneDir, "apps", "web", "public", "stale-public.txt"), "stale");
+  }
+
+  if (options.staticDir === false) {
+    rmSync(path.join(webDir, ".next", "static"), { recursive: true, force: true });
+  }
+  if (options.publicDir === false) {
+    rmSync(path.join(webDir, "public"), { recursive: true, force: true });
+  }
+
+  return { repoRoot, appDir, webDir, stageDir: path.join(appDir, DEFAULT_STAGE_DIR) };
+}
+
+afterEach(cleanupTempDirs);
 
 describe("stageDesktopRuntime", () => {
-  function createRepoFixture(): { repoRoot: string; appDir: string; stageDir: string } {
-    const repoRoot = makeTempDir("plexus-stage-repo-");
-    const appDir = path.join(repoRoot, "apps", "desktop");
-    mkdirSync(appDir, { recursive: true });
+  it("stages the monorepo standalone tree, overlays static/public, and prunes sharp/@img", () => {
+    const fixture = createRepoFixture();
+    mkdirSync(fixture.stageDir, { recursive: true });
+    writeFile(path.join(fixture.stageDir, "stale-from-previous-run.txt"), "old");
+    const logs: string[] = [];
 
-    writeJson(path.join(repoRoot, "packages", "cli"), {
-      name: "plexus-agent-config",
-      version: "1.2.3",
-      type: "module",
-      main: "dist/bin.js",
-      bin: { plexus: "dist/bin.js" },
-      license: "Apache-2.0",
-      dependencies: { "runtime-dep": "1", "@next/swc-fake": "1" },
-      devDependencies: { "dev-dep": "1" },
+    const result = stageDesktopRuntime({
+      repoRoot: fixture.repoRoot,
+      appDir: fixture.appDir,
+      log: (message) => logs.push(message),
     });
-    writeFile(path.join(repoRoot, "packages", "cli", "dist", "bin.js"), "// cli\n");
-    writeFile(path.join(repoRoot, "packages", "cli", "dist", "bin.js.map"), "{}\n");
-    writeFile(path.join(repoRoot, "packages", "cli", "dist", "bin.d.ts"), "// types\n");
 
-    writeJson(path.join(repoRoot, "packages", "core"), {
-      name: "plexus-agent-config-core",
-      version: "1.2.3",
-      type: "module",
-      main: "dist/index.js",
-    });
-    writeFile(path.join(repoRoot, "packages", "core", "dist", "index.js"), "// core\n");
-    writeFile(path.join(repoRoot, "packages", "core", "dist", "index.d.ts"), "// types\n");
-    writeFile(path.join(repoRoot, "packages", "core", "dist", "index.js.map"), "{}\n");
+    expect(result.stageDir).toBe(fixture.stageDir);
+    expect(result.files).toBeGreaterThan(0);
+    expect(result.bytes).toBeGreaterThan(0);
+    expect(result.pruned).toEqual([
+      "node_modules/@img",
+      "node_modules/next/node_modules/sharp",
+      "node_modules/sharp",
+    ]);
 
-    const webDir = path.join(repoRoot, "apps", "web");
-    writeJson(webDir, { name: "plexus-agent-config-web", version: "1.2.3" });
-    writeFile(path.join(webDir, "next.config.mjs"), "export default {};\n");
-    writeFile(path.join(webDir, "public", "favicon.svg"), "<svg></svg>\n");
-    writeFile(path.join(webDir, ".next", "BUILD_ID"), "build-123\n");
-    writeFile(path.join(webDir, ".next", "required-server-files.json"), "{}\n");
-    writeFile(path.join(webDir, ".next", "server", "app", "page.js"), "// page\n");
-    writeFile(path.join(webDir, ".next", "server", "app", "page.js.map"), "{}\n");
-    writeFile(path.join(webDir, ".next", "server", "app-paths-manifest.json"), "{}\n");
-    writeFile(path.join(webDir, ".next", "static", "chunks", "main.js"), "// chunk\n");
-    writeFile(path.join(webDir, ".next", "cache", "webpack", "huge.bin"), "cache\n");
-    writeFile(path.join(webDir, ".next", "types", "routes.d.ts"), "// types\n");
-    writeFile(path.join(webDir, ".next", "trace"), "trace\n");
+    const staged = (relativePath: string) =>
+      path.join(fixture.stageDir, ...relativePath.split("/"));
 
-    const modules = path.join(repoRoot, "node_modules");
-    writeJson(path.join(modules, "runtime-dep"), {
-      name: "runtime-dep",
-      dependencies: { "nested-dep": "1" },
-    });
-    writeFile(path.join(modules, "runtime-dep", "index.js"), "// runtime dep\n");
-    writeFile(path.join(modules, "runtime-dep", "index.js.map"), "{}\n");
-    writeFile(path.join(modules, "runtime-dep", "index.d.ts"), "// types\n");
-    writeFile(path.join(modules, "runtime-dep", "LICENSE"), "MIT\n");
-    writeJson(path.join(modules, "@next", "swc-fake"), { name: "@next/swc-fake" });
-    writeFile(path.join(modules, "@next", "swc-fake", "swc.node"), "binary\n");
-    writeJson(path.join(modules, "runtime-dep", "node_modules", "nested-dep"), {
-      name: "nested-dep",
-    });
-    writeFile(
-      path.join(modules, "runtime-dep", "node_modules", "nested-dep", "index.js"),
-      "// nested\n",
-    );
+    for (const required of [
+      "apps/web/server.js",
+      "apps/web/.next/BUILD_ID",
+      "apps/web/.next/server/app/page.js",
+      "apps/web/.next/static/chunks/app.js",
+      "apps/web/.next/static/css/app.css",
+      "apps/web/public/favicon.svg",
+      "apps/web/public/architecture/map.html",
+      "node_modules/next/package.json",
+      "node_modules/next/dist/index.js",
+      "node_modules/react/index.js",
+      "package.json",
+    ]) {
+      expect(existsSync(staged(required)), required).toBe(true);
+    }
 
-    return {
-      repoRoot,
-      appDir,
-      stageDir: path.join(appDir, ".packaging", "resources", "plexus"),
-    };
-  }
+    // Overlays replace stale standalone copies instead of nesting or merging.
+    expect(existsSync(staged("apps/web/.next/static/stale.js"))).toBe(false);
+    expect(existsSync(staged("apps/web/public/public"))).toBe(false);
+    expect(existsSync(staged("apps/web/public/stale-public.txt"))).toBe(false);
+    expect(existsSync(staged("stale-from-previous-run.txt"))).toBe(false);
 
-  it("stages the CLI, web build, workspace packages, and runtime dependencies", () => {
-    const { repoRoot, appDir, stageDir } = createRepoFixture();
-    const result = stageDesktopRuntime({ repoRoot, appDir });
-    expect(result.stageDir).toBe(stageDir);
+    // image optimizer packages are gone from every node_modules level.
+    expect(existsSync(staged("node_modules/sharp"))).toBe(false);
+    expect(existsSync(staged("node_modules/@img"))).toBe(false);
+    expect(existsSync(staged("node_modules/next/node_modules/sharp"))).toBe(false);
 
-    expect(existsSync(path.join(stageDir, "dist", "bin.js"))).toBe(true);
-    expect(existsSync(path.join(stageDir, "dist", "bin.js.map"))).toBe(false);
-    expect(existsSync(path.join(stageDir, "dist", "bin.d.ts"))).toBe(false);
-    const manifest = JSON.parse(readFileSync(path.join(stageDir, "package.json"), "utf8"));
-    expect(manifest).toMatchObject({
-      name: "plexus-agent-config",
-      version: "1.2.3",
-      type: "module",
-      main: "dist/bin.js",
-    });
-    expect(manifest.devDependencies).toBeUndefined();
-
-    expect(
-      existsSync(path.join(stageDir, "node_modules/plexus-agent-config-core/dist/index.js")),
-    ).toBe(true);
-    expect(
-      existsSync(path.join(stageDir, "node_modules/plexus-agent-config-core/dist/index.d.ts")),
-    ).toBe(false);
-    const webStage = path.join(stageDir, "node_modules", "plexus-agent-config-web");
-    expect(existsSync(path.join(webStage, ".next", "BUILD_ID"))).toBe(true);
-    expect(existsSync(path.join(webStage, ".next", "required-server-files.json"))).toBe(true);
-    expect(existsSync(path.join(webStage, ".next", "server", "app", "page.js"))).toBe(true);
-    expect(existsSync(path.join(webStage, ".next", "server", "app", "page.js.map"))).toBe(false);
-    expect(existsSync(path.join(webStage, ".next", "static", "chunks", "main.js"))).toBe(true);
-    expect(existsSync(path.join(webStage, "public", "favicon.svg"))).toBe(true);
-    expect(existsSync(path.join(webStage, "next.config.mjs"))).toBe(true);
-    expect(existsSync(path.join(webStage, "package.json"))).toBe(true);
-
-    // Build caches and type-only output stay out of the shipped runtime.
-    expect(existsSync(path.join(webStage, ".next", "cache"))).toBe(false);
-    expect(existsSync(path.join(webStage, ".next", "types"))).toBe(false);
-    expect(existsSync(path.join(webStage, ".next", "trace"))).toBe(false);
-
-    expect(existsSync(path.join(stageDir, "node_modules", "runtime-dep", "index.js"))).toBe(true);
-    expect(existsSync(path.join(stageDir, "node_modules", "runtime-dep", "LICENSE"))).toBe(true);
-    expect(existsSync(path.join(stageDir, "node_modules", "runtime-dep", "index.js.map"))).toBe(
-      false,
-    );
-    expect(existsSync(path.join(stageDir, "node_modules", "runtime-dep", "index.d.ts"))).toBe(
-      false,
-    );
+    // Staging never mutates the build output it copies from.
     expect(
       existsSync(
         path.join(
-          stageDir,
+          fixture.webDir,
+          ".next",
+          "standalone",
           "node_modules",
-          "runtime-dep",
-          "node_modules",
-          "nested-dep",
+          "sharp",
+          "lib",
           "index.js",
         ),
       ),
     ).toBe(true);
-    // The dependency must not be duplicated inside a recursively copied package.
-    expect(existsSync(path.join(stageDir, "node_modules", "dev-dep"))).toBe(false);
-    // Optional SWC platform binaries are build-only for the production runtime.
-    expect(existsSync(path.join(stageDir, "node_modules", "@next", "swc-fake"))).toBe(false);
+    expect(
+      existsSync(
+        path.join(
+          fixture.webDir,
+          ".next",
+          "standalone",
+          "apps",
+          "web",
+          "public",
+          "public",
+          "favicon.svg",
+        ),
+      ),
+    ).toBe(true);
+
+    expect(logs.join("\n")).toContain("staged desktop runtime");
+    expect(logs.join("\n")).toContain("pruned node_modules/@img");
+    expect(logs.join("\n")).toContain("node_modules/sharp");
   });
 
-  it("replaces stale files from a previous staging run", () => {
-    const { repoRoot, appDir, stageDir } = createRepoFixture();
-    writeFile(path.join(stageDir, "stale.txt"), "old\n");
-    stageDesktopRuntime({ repoRoot, appDir });
-    expect(existsSync(path.join(stageDir, "stale.txt"))).toBe(false);
+  it("succeeds when the standalone output has no sharp/@img packages to prune", () => {
+    const fixture = createRepoFixture({ sharp: false });
+    const logs: string[] = [];
+
+    const result = stageDesktopRuntime({
+      repoRoot: fixture.repoRoot,
+      appDir: fixture.appDir,
+      log: (message) => logs.push(message),
+    });
+
+    expect(result.pruned).toEqual([]);
+    expect(logs.join("\n")).toContain("no sharp/@img packages found");
+    expect(existsSync(path.join(fixture.stageDir, "apps", "web", "server.js"))).toBe(true);
   });
 
-  it("reports missing build outputs with the required build command", () => {
-    const { repoRoot, appDir } = createRepoFixture();
-    rmSync(path.join(repoRoot, "apps", "web", ".next", "BUILD_ID"));
-    expect(() => stageDesktopRuntime({ repoRoot, appDir })).toThrow(/npm run build/);
+  it("supports a custom stage directory", () => {
+    const fixture = createRepoFixture();
+    const customStageDir = path.join(fixture.appDir, "custom-stage", "plexus");
+
+    const result = stageDesktopRuntime({
+      repoRoot: fixture.repoRoot,
+      appDir: fixture.appDir,
+      stageDir: customStageDir,
+    });
+
+    expect(result.stageDir).toBe(customStageDir);
+    expect(existsSync(path.join(customStageDir, "apps", "web", "server.js"))).toBe(true);
+    expect(existsSync(fixture.stageDir)).toBe(false);
+  });
+
+  it("fails clearly when the standalone build is missing and leaves the old stage untouched", () => {
+    const fixture = createRepoFixture({ standalone: false });
+    mkdirSync(fixture.stageDir, { recursive: true });
+    writeFile(path.join(fixture.stageDir, "keep.txt"), "old-stage");
+
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir }),
+    ).toThrow(StageRuntimeError);
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir }),
+    ).toThrow(/standalone output is missing[\s\S]*npm run build/);
+    expect(existsSync(path.join(fixture.stageDir, "keep.txt"))).toBe(true);
+  });
+
+  it("explains the expected monorepo layout when standalone uses a single-app layout", () => {
+    const fixture = createRepoFixture({ serverEntry: "single-app" });
+
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir }),
+    ).toThrow(/single-app layout[\s\S]*apps\/web\/server\.js/);
+  });
+
+  it("reports a missing standalone server entry", () => {
+    const fixture = createRepoFixture({ serverEntry: "missing" });
+
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir }),
+    ).toThrow(/missing apps\/web\/server\.js/);
+  });
+
+  it("reports missing static assets, public assets, and standalone node_modules", () => {
+    const noStatic = createRepoFixture({ staticDir: false });
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: noStatic.repoRoot, appDir: noStatic.appDir }),
+    ).toThrow(/static assets are missing/);
+
+    const noPublic = createRepoFixture({ publicDir: false });
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: noPublic.repoRoot, appDir: noPublic.appDir }),
+    ).toThrow(/public assets are missing/);
+
+    const noModules = createRepoFixture({ nodeModules: false });
+    expect(() =>
+      stageDesktopRuntime({ repoRoot: noModules.repoRoot, appDir: noModules.appDir }),
+    ).toThrow(/no node_modules directory/);
+  });
+});
+
+describe("image optimizer pruning helpers", () => {
+  it("finds and removes top-level and nested sharp/@img packages only", () => {
+    const root = makeTempDir("plexus-prune-");
+    writeFile(path.join(root, "node_modules", "sharp", "index.js"), "sharp");
+    writeFile(path.join(root, "node_modules", "@img", "sharp-darwin-arm64", "index.js"), "img");
+    writeFile(
+      path.join(root, "node_modules", "next", "node_modules", "sharp", "index.js"),
+      "nested",
+    );
+    writeFile(path.join(root, "node_modules", "next", "index.js"), "next");
+    writeFile(path.join(root, "node_modules", "react", "index.js"), "react");
+    writeFile(path.join(root, "apps", "web", "server.js"), "server");
+
+    expect(findImageOptimizerPackages(root)).toEqual([
+      "node_modules/@img",
+      "node_modules/next/node_modules/sharp",
+      "node_modules/sharp",
+    ]);
+
+    expect(pruneImageOptimizerPackages(root)).toEqual([
+      "node_modules/@img",
+      "node_modules/next/node_modules/sharp",
+      "node_modules/sharp",
+    ]);
+    expect(findImageOptimizerPackages(root)).toEqual([]);
+    expect(existsSync(path.join(root, "node_modules", "next", "index.js"))).toBe(true);
+    expect(existsSync(path.join(root, "node_modules", "react", "index.js"))).toBe(true);
+    expect(existsSync(path.join(root, "apps", "web", "server.js"))).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("prunes symlinked sharp packages", () => {
+    const root = makeTempDir("plexus-prune-symlink-");
+    const realSharp = path.join(root, "real-sharp");
+    writeFile(path.join(realSharp, "index.js"), "sharp");
+    writeFile(path.join(root, "node_modules", "next", "index.js"), "next");
+    symlinkSync(realSharp, path.join(root, "node_modules", "sharp"), "dir");
+
+    expect(findImageOptimizerPackages(root)).toEqual(["node_modules/sharp"]);
+    expect(pruneImageOptimizerPackages(root)).toEqual(["node_modules/sharp"]);
+    expect(existsSync(path.join(root, "node_modules", "sharp"))).toBe(false);
+    expect(existsSync(path.join(root, "node_modules", "next", "index.js"))).toBe(true);
+  });
+});
+
+describe("validateStagedRuntime", () => {
+  it("accepts a valid staged tree and reports missing/empty/forbidden content", () => {
+    const fixture = createRepoFixture();
+    stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir });
+    expect(() => validateStagedRuntime(fixture.stageDir)).not.toThrow();
+
+    // Sharp re-appearing is rejected.
+    writeFile(path.join(fixture.stageDir, "node_modules", "sharp", "index.js"), "sharp");
+    expect(() => validateStagedRuntime(fixture.stageDir)).toThrow(
+      /not pruned: node_modules\/sharp/,
+    );
+    rmSync(path.join(fixture.stageDir, "node_modules", "sharp"), { recursive: true, force: true });
+
+    // Missing required file.
+    rmSync(path.join(fixture.stageDir, "apps", "web", "server.js"));
+    expect(() => validateStagedRuntime(fixture.stageDir)).toThrow(
+      /missing required file apps\/web\/server\.js/,
+    );
+  });
+
+  it("rejects an empty static directory", () => {
+    const fixture = createRepoFixture();
+    stageDesktopRuntime({ repoRoot: fixture.repoRoot, appDir: fixture.appDir });
+    const staticDir = path.join(fixture.stageDir, "apps", "web", ".next", "static");
+    for (const entry of readdirSync(staticDir)) {
+      rmSync(path.join(staticDir, entry), { recursive: true, force: true });
+    }
+    expect(() => validateStagedRuntime(fixture.stageDir)).toThrow(/required directory is empty/);
   });
 });

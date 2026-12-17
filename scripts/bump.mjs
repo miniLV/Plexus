@@ -17,15 +17,20 @@
  *   - packages/core/package.json
  *   - packages/cli/package.json
  *   - package-lock.json
+ *   - apps/desktop/src-tauri/Cargo.toml
+ *   - apps/desktop/src-tauri/Cargo.lock
  * And keeps the internal workspace pins on the new version.
  *
  * Exits non-zero on any inconsistency or write failure.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  CARGO_LOCKFILE,
+  CARGO_MANIFEST,
+  CARGO_PACKAGE_NAME,
   INTERNAL_PINS,
   LOCKFILE,
   ROOT_MANIFEST,
@@ -70,6 +75,52 @@ function replacePinnedDependency(text, dependency, next) {
   const re = new RegExp(`"${escaped}"\\s*:\\s*"\\d+\\.\\d+\\.\\d+"`);
   if (!re.test(text)) return text;
   return text.replace(re, `"${dependency}": "${next}"`);
+}
+
+/**
+ * Replace the `[package] version` in the Tauri Cargo manifest. The desktop
+ * packaging script rejects a Cargo version that differs from package.json.
+ */
+function replaceCargoPackageVersion(text, next) {
+  const re = /^(\[package\][\s\S]*?^version\s*=\s*)"\d+\.\d+\.\d+"/m;
+  if (!re.test(text)) throw new Error(`could not find [package] version in ${CARGO_MANIFEST}`);
+  return text.replace(re, `$1"${next}"`);
+}
+
+/**
+ * Replace the desktop crate's version in Cargo.lock. Cargo writes the package
+ * version into [[package]] blocks; only the Tauri shell crate is ours.
+ */
+function replaceCargoLockVersion(text, next) {
+  const escaped = CARGO_PACKAGE_NAME.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(
+    `(\\[\\[package\\]\\]\\s*\\r?\\nname = "${escaped}"\\s*\\r?\\nversion = )"\\d+\\.\\d+\\.\\d+"`,
+  );
+  if (!re.test(text)) {
+    throw new Error(
+      `could not find [[package]] ${CARGO_PACKAGE_NAME} version in ${CARGO_LOCKFILE}`,
+    );
+  }
+  return text.replace(re, `$1"${next}"`);
+}
+
+function bumpCargoFiles(root, next) {
+  const cargoManifest = resolve(root, CARGO_MANIFEST);
+  if (!existsSync(cargoManifest)) return;
+  writePkgText(
+    root,
+    CARGO_MANIFEST,
+    replaceCargoPackageVersion(readPkgText(root, CARGO_MANIFEST), next),
+  );
+
+  const cargoLock = resolve(root, CARGO_LOCKFILE);
+  if (existsSync(cargoLock)) {
+    writePkgText(
+      root,
+      CARGO_LOCKFILE,
+      replaceCargoLockVersion(readPkgText(root, CARGO_LOCKFILE), next),
+    );
+  }
 }
 
 function replaceIfCurrent(holder, key, current, next) {
@@ -183,6 +234,12 @@ export function bumpVersions(options = {}) {
       log(`  - ${pin.manifest}: ${pin.field}["${pin.dependency}"] → ${next}`);
     }
     log(`  - ${LOCKFILE}: workspace versions + internal pins → ${next}`);
+    if (existsSync(resolve(root, CARGO_MANIFEST))) {
+      log(`  - ${CARGO_MANIFEST}: [package] version → ${next}`);
+    }
+    if (existsSync(resolve(root, CARGO_LOCKFILE))) {
+      log(`  - ${CARGO_LOCKFILE}: [[package]] ${CARGO_PACKAGE_NAME} version → ${next}`);
+    }
     return { current, next, dry: true };
   }
 
@@ -195,6 +252,7 @@ export function bumpVersions(options = {}) {
     writePkgText(root, manifest, text);
   }
   bumpPackageLock(root, current, next, packageNames);
+  bumpCargoFiles(root, next);
 
   log("[bump] done. Don't forget to commit + tag.");
   return { current, next, dry: false };

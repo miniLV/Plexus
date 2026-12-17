@@ -83,24 +83,38 @@ Plexus/
 ├── README.md
 ├── CLAUDE.md                      # this file
 ├── AGENTS.md                      # agent-facing instructions if present
-├── playwright.config.ts           # Playwright projects: web (Chromium) + desktop (Electron)
+├── playwright.config.ts           # Playwright project: web (Chromium); desktop shell tested in Rust/Vitest
 ├── apps/
-│   ├── desktop/                   # Electron shell; reuses the web dashboard + CLI server
+│   ├── desktop/                   # Tauri 2 shell + Node-side staging/packaging helpers
+│   │   ├── src-tauri/
+│   │   │   ├── src/
+│   │   │   │   ├── main.rs / lib.rs  # Tauri entry + plugin setup
+│   │   │   │   ├── app.rs            # window/tray/route wiring, single-instance focus
+│   │   │   │   ├── server.rs         # Node sidecar start/stop + lifecycle
+│   │   │   │   ├── probe.rs          # loopback port scan + Plexus detection
+│   │   │   │   ├── config.rs         # env/arg resolution, paths, launch env
+│   │   │   │   ├── navigation.rs     # same-origin / external-link policy
+│   │   │   │   └── tray.rs           # tray routes + menu template
+│   │   │   ├── tauri.conf.json       # resource target "plexus", externalBin "binaries/node"
+│   │   │   ├── Cargo.toml / Cargo.lock
+│   │   │   ├── ui/index.html         # loading + error page (frontendDist)
+│   │   │   ├── icons/                # app icons + tray template/color icons
+│   │   │   ├── capabilities/, build.rs, entitlements.plist
+│   │   │   └── resources/ + binaries/  # generated staging (gitignored)
 │   │   ├── src/
-│   │   │   ├── main.ts            # app lifecycle, window, tray, single-instance lock
-│   │   │   ├── server.ts          # reuse/start/stop the existing dashboard server
-│   │   │   ├── runtime.ts         # ports, launch mode, CLI entry, child env, packaged paths
-│   │   │   ├── packaging.ts       # signing plan + electron-builder config builder
-│   │   │   ├── staging.ts         # self-contained runtime staging (CLI + web + deps)
-│   │   │   ├── tray.ts            # tray routes + menu template
-│   │   │   ├── navigation.ts      # same-origin / external-link policy
-│   │   │   ├── assets.ts          # tray / app icon resolution
-│   │   │   └── loading-page.ts    # startup placeholder page
-│   │   ├── test/                  # vitest tests for the shell + packaging modules
-│   │   ├── assets/                # trayTemplate.png, tray.png, icon.png
-│   │   ├── build/                 # icon.icns, icon.ico, icons/*.png (electron-builder)
-│   │   ├── scripts/launch.mjs     # local Electron launcher (strips ELECTRON_RUN_AS_NODE)
-│   │   ├── scripts/package.mjs    # build + stage runtime + electron-builder wrapper
+│   │   │   ├── targets.ts            # platform/arch -> Rust target triple + validation
+│   │   │   ├── node.ts               # Node 20.19.6 dist mapping + download/cache/extract
+│   │   │   ├── staging.ts            # Next standalone -> resources/plexus; prune sharp/@img
+│   │   │   ├── packaging.ts          # Tauri config validation + build args
+│   │   │   ├── artifacts.ts          # Tauri output -> release names; macOS ditto zip
+│   │   │   ├── dev.ts                # dev launcher env
+│   │   │   └── fs-utils.ts
+│   │   ├── test/                     # Vitest for staging/node/targets/packaging/artifacts
+│   │   ├── scripts/
+│   │   │   ├── stage.mjs             # stage runtime + Node sidecar only
+│   │   │   ├── dev.mjs               # stage + tauri dev
+│   │   │   └── package.mjs           # build + stage + tauri build + rename artifacts
+│   │   ├── assets/ + build/          # legacy Electron icon/tray assets (Tauri icons are canonical)
 │   │   └── package.json
 │   └── web/                       # Next.js App Router dashboard
 │       ├── app/
@@ -171,17 +185,16 @@ Plexus/
 │       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port/mode/host parsing, next spawn
 │       ├── test/                  # vitest tests for start bootstrap + skills commands
 │       └── package.json
-├── e2e/                           # Playwright browser + Electron smoke tests (not in `verify`)
+├── e2e/                           # Playwright browser E2E (not in `verify`)
 │   ├── package.json               # nested ESM marker for Playwright test files
-│   ├── support/                   # build guard, isolated HOME, port/process cleanup, Next/Electron harnesses
-│   ├── web/skills-update.spec.ts  # Skills update + MCP agent-override browser flow
-│   └── desktop/electron-smoke.spec.ts  # Electron launch/routes/hide-to-tray/quit smoke
+│   ├── support/                   # build guard, isolated HOME, port/process cleanup, Next server harness
+│   └── web/skills-update.spec.ts  # Skills update + MCP agent-override browser flow
 ├── docs/refactor/                 # PRD, design, architecture, mockups
 ├── docs/desktop-release.md        # desktop build/signing/release + smoke checklist
 ├── examples/team-config-template/
 └── scripts/
-    ├── bump.mjs                   # synchronized patch bump
-    ├── version-files.mjs          # shared versioned manifests + internal pins
+    ├── bump.mjs                   # synchronized patch bump (manifests, lockfile, Cargo)
+    ├── version-files.mjs          # shared versioned manifests + internal pins + Cargo files
     ├── release-assets.mjs         # artifact set + SHA256SUMS + release asset-name guards
     ├── release-npm.mjs            # verified npm pack/publish gate
     ├── verify-release.mjs         # GitHub Release timestamp guard
@@ -195,12 +208,15 @@ Plexus/
 - Local imports in TS use `.js` extensions.
 - `apps/web` and `packages/cli` depend on `plexus-agent-config-core` with an exact version
   pin matching the monorepo version.
-- `apps/desktop` is a private Electron workspace. It depends on `plexus-agent-config`
-  (the CLI) with an exact version pin and reuses the existing dashboard server and
-  store/API surface; do not add a second store or duplicate sync/API logic there.
-  Packaged builds stage the built CLI + web assets under
-  `<resources>/plexus` (see section 7); `apps/desktop/.packaging/` and
-  `apps/desktop/release/` are gitignored build outputs.
+- `apps/desktop` is a private Tauri 2 workspace. Unlike the old Electron shell it
+  does not depend on the CLI; it stages the Next.js `standalone` dashboard plus a
+  bundled Node 20.19.6 sidecar under `<resources>/plexus` (see section 7).
+  `apps/desktop/src-tauri/{target,gen,resources,binaries}`, `apps/desktop/.cache/`,
+  and `apps/desktop/release/` are gitignored generated outputs. Do not add a
+  second store or duplicate sync/API logic in the desktop shell.
+- Tauri's bundle version comes from `apps/desktop/package.json` via
+  `"version": "../package.json"`; `src-tauri/Cargo.toml` and `Cargo.lock` carry
+  the same version and are updated by `scripts/bump.mjs`. Keep them in sync.
 - `packages/core` must stay free of React, Next.js, DOM, or browser-only APIs.
 - `packages/cli` must stay independent of `apps/desktop`.
 - Prefer small, surgical changes. Do not refactor adjacent code unless the
@@ -1044,176 +1060,167 @@ Components:
 
 ## 7. Desktop Shell
 
-`apps/desktop` is an Electron + TypeScript shell around the existing dashboard.
-It does **not** reimplement skills, market, sync, rules, or any store/API logic:
-it starts (or reuses) the existing `plexus` dashboard server and loads the
-existing Next.js UI in a `BrowserWindow`. The canonical store remains
-`~/.config/plexus/`; Electron's Chromium profile is also kept under that single
-Plexus-owned root, at `~/.config/plexus/desktop/`.
+`apps/desktop` is a **Tauri 2** shell (Rust + system WebView) around the existing
+dashboard. It does **not** reimplement skills, market, sync, rules, or any
+store/API logic: it starts (or reuses) the Next.js standalone dashboard server
+and loads the existing UI from `http://127.0.0.1:<port>`. The canonical store
+remains `~/.config/plexus/`; the desktop server log is
+`~/.config/plexus/desktop/server.log` (override with `PLEXUS_DESKTOP_LOG_DIR`).
+
+End users need **no system Node**: the app bundles Node 20.19.6 as a Tauri
+sidecar and the dashboard as Next.js `output: "standalone"`. It no longer
+depends on the `plexus` CLI (the CLI remains the npm-installed way to run the
+dashboard/server). The desktop executable is `plexus-desktop`; the npm CLI is
+`plexus`.
 
 ### Files
 
-- `src/main.ts`: single-instance lock, window lifecycle, tray wiring, quit cleanup.
-- `src/server.ts`: `DashboardServer` owns at most one app-level server; it probes
-  for an existing Plexus server (page title, with the static favicon as a fast
-  fallback while Next dev compiles), picks a free port, spawns the existing CLI
-  server, waits for the dashboard marker, and terminates the whole process tree
-  on quit.
-- `src/runtime.ts`: preferred port, launch mode, CLI entry resolution (workspace
-  package in dev, `<resources>/plexus/dist/bin.js` when packaged), child launch env.
-- `src/packaging.ts`: signing/notarization plan derived from env (conditional
-  secrets), electron-builder config, local Electron dist reuse check.
-- `src/staging.ts`: stages the self-contained CLI + Next.js dashboard runtime
-  (including production dependency closure) for `extraResources`.
-- `src/tray.ts`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
-  menu template.
-- `src/navigation.ts`: same-origin navigation is allowed; other http(s)/mailto
-  links open in the system browser; unsafe schemes and malformed URLs are denied.
-- `src/assets.ts` + `assets/`: template menu bar icon for macOS, color tray icon
-  for Windows/Linux, and the app icon.
-- `src/loading-page.ts`: tiny self-contained startup page shown while the
-  dashboard server starts/compiles.
-- `scripts/launch.mjs`: local launcher that strips an inherited
-  `ELECTRON_RUN_AS_NODE` flag and builds the CLI on demand.
-- `scripts/package.mjs`: build → stage runtime → derive electron-builder config
-  → run electron-builder (`--publish never`), writing `apps/desktop/release/`.
-- `build/`: packaged app icons (`icon.icns`, `icon.ico`, `icons/*.png`), derived
-  from `assets/icon.png`.
+Rust shell (`apps/desktop/src-tauri/`):
 
-### Behavior
+- `src/main.rs` / `src/lib.rs`: entrypoint and Tauri plugin/metrics setup.
+- `src/app.rs`: programmatic window, hide-on-close, tray/menu wiring,
+  single-instance focus, quit cleanup, startup/error transitions.
+- `src/server.rs`: owns at most one desktop-managed Node server; spawns the
+  sidecar, captures logs, waits for readiness, terminates the process tree, and
+  leaves a reused external server running.
+- `src/probe.rs`: loopback port scan (`7777` + next 19, or a preferred port) and
+  Plexus detection (dashboard marker/title, favicon fallback).
+- `src/config.rs`: env/arg resolution, paths, launch environment, log dir.
+- `src/navigation.rs`: same-origin navigation allowed; other http(s)/mailto
+  links open in the system browser; unsafe schemes/malformed URLs denied.
+- `src/tray.rs`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
+  menu labels; macOS template icon vs color Windows/Linux icon.
+- `tauri.conf.json`: product/identity, `version: "../package.json"`, embedded
+  `ui/` loading page, `bundle.resources` target `plexus`, `externalBin`
+  `binaries/node`, macOS ad-hoc `signingIdentity: "-"`.
+- `ui/index.html`: self-contained loading/error page (no JS Tauri bundle).
+- `icons/`: app icons and tray template/color icons (canonical; `assets/` and
+  `build/` are legacy Electron icon sources).
+- `capabilities/default.json`, `build.rs`, `entitlements.plist`, `Cargo.toml`, `Cargo.lock`.
 
-- **Server reuse / single server:** `DashboardServer.ensure()` probes the
-  preferred port (`PLEXUS_PORT` or `--port`, default `7777`) and successive
-  ports. A Plexus dashboard found there is reused; the first free port is used
-  to start the existing CLI as `plexus start -p <port> --host 127.0.0.1 ...`
-  (so desktop-spawned Next binds loopback only); if the whole 20-port window is
-  occupied, an OS-assigned port is used. Concurrent `ensure()` calls share one
-  startup promise, and `app.requestSingleInstanceLock()` focuses the existing
-  app instead of starting a second instance/server.
-- **Dev mode:** `--dev` / `PLEXUS_DESKTOP_MODE=dev` forces `next dev` in
-  development builds; otherwise an existing `.next/` production build is
-  preferred, matching the CLI. Packaged builds only ship production output and
-  ignore dev mode.
-- **Tray / menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
-  `MCP Servers`, and `Quit Plexus`. Route entries navigate the main window to
-  the matching dashboard route. The icon is a template image on macOS and a
-  color icon on Windows/Linux. Tray creation is best-effort via
-  `createTraySafely()`: on a headless/CI host without a tray or AppIndicator,
-  startup logs the failure and continues without a tray icon; the window,
-  routes, hide-on-close, and quit cleanup still work.
-- **Window lifecycle:** closing the window hides it rather than quitting, so
-  the app stays available from the tray on every platform. `Quit Plexus` or
-  Cmd+Q runs `before-quit` cleanup: the owned server is stopped (a reused
-  external server is left running), the window closes, and the app exits.
-- **External links:** GitHub/external links open in the system browser instead
-  of spawning Electron windows.
-- **Startup failures:** if the server cannot start, the shell shows the server
-  output in an error dialog and exits. Closing the loading window during startup
-  does not stop the server or quit the app.
+Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
 
-### Packaging and release
+- `src/targets.ts`: platform/arch → Rust target triple + validation.
+- `src/node.ts`: Node dist mapping + download/cache/extract for the 20.19.6 sidecar.
+- `src/staging.ts`: copy Next standalone tree, overlay static/public, prune
+  `sharp`/`@img`, validate required files.
+- `src/packaging.ts`: validate Tauri binary/resources/version contract and build
+  `tauri build --target <triple> --bundles ...` args.
+- `src/artifacts.ts`: find Tauri outputs, zip macOS `.app` with `ditto`, copy to
+  `apps/desktop/release/` with stable release names.
+- `src/dev.ts` / `src/fs-utils.ts`: dev env + shared helpers.
+- `scripts/stage.mjs`: stage runtime + sidecar only.
+- `scripts/dev.mjs`: build, stage, export env overrides, run `tauri dev`.
+- `scripts/package.mjs`: build → stage → validate → Tauri build → collect.
+- `test/`: Vitest for targets, Node download/extract, staging, packaging args,
+  artifact planning/collection, dev env; 80+ tests.
 
-Packaged builds are self-contained: end users need no system Node.
+### Server And Window Lifecycle
 
-- `electron-builder` puts the compiled shell (`dist/**`, `package.json`) in
-  `app.asar`; `assets/` goes to `<resources>/assets`.
-- `src/staging.ts` stages the built CLI + web dashboard + workspace packages +
-  CLI production dependency closure into `apps/desktop/.packaging/resources/plexus`,
-  copied to `<resources>/plexus`. The workspace packages are staged under
-  `node_modules` (`plexus-agent-config-core`, `plexus-agent-config-web`) so the
-  CLI's normal web lookup and bare imports work without rewriting compiled
-  imports.
-- **Gotcha:** electron-builder's file copier skips a root-level `node_modules`,
-  so the staged runtime lives under `.packaging/resources/plexus` and
-  `extraResources` copies `{ from: ".packaging/resources", to: "." }` into
-  Electron's resources root — never point `extraResources` at a directory with
-  root `node_modules`.
-- Staging prunes `.next/cache`, `.d.ts`, `.map`, `.tsbuildinfo`, and optional
-  `@next/swc-*` binaries (production `next start` does not load SWC; the
-  runtime is ~160 MB instead of ~430 MB).
-- At runtime, `src/runtime.ts` locates `<resources>/plexus/dist/bin.js` when
-  `app.isPackaged` and spawns it with Electron-as-Node
-  (`ELECTRON_RUN_AS_NODE=1`); the packaged app never uses a system `node`.
-- `src/packaging.ts` builds the electron-builder config from the environment.
-  Signing is conditional: no secrets → ad-hoc macOS signing
-  (`identity: "-"`) / unsigned Windows artifacts; `CSC_LINK`/`CSC_NAME` →
-  Developer ID signing; complete Apple credentials + macOS signing → notarize;
-  `WIN_CSC_LINK` → Windows signing. Partial Apple credentials or notarization
-  credentials without signing fail the build. `CSC_IDENTITY_AUTO_DISCOVERY=false`
-  opts out to a fully unsigned macOS bundle.
-- Icons: `apps/desktop/build/{icon.icns,icon.ico,icons/*.png}` are committed and
-  picked up by electron-builder defaults.
-- `scripts/package.mjs` writes a generated config to
-  `apps/desktop/.packaging/electron-builder.json` and always runs with
-  `--publish never`; artifacts land in `apps/desktop/release/`. It reuses the
-  Electron installed by `npm ci` when the target platform/arch/version matches
-  the host; otherwise electron-builder downloads the matching Electron.
-- Release automation is orchestrated by `.github/workflows/publish-npm.yml`
-  (display name `release`), the single `v*.*.*` tag / `workflow_dispatch` entry.
-  It runs the reusable verify matrix (`_verify.yml`) and required Ubuntu E2E gate
-  (`_e2e.yml`), builds the 4-platform desktop matrix through reusable
-  `release-desktop.yml` (macOS arm64/x64, Windows x64 NSIS, Linux x64 AppImage +
-  deb), publishes npm (idempotently), then calls reusable `release.yml` to
-  create/update the GitHub Release, assert the 7-file artifact set, generate and
-  verify `SHA256SUMS.txt`, verify the release timestamp before upload, upload
-  artifacts + checksums once with `--clobber`, and assert the 8 asset names.
-  Signing secrets are mapped per platform; empty secrets keep the builds
-  ad-hoc/unsigned. `publish-npm.yml` keeps its filename because npm Trusted
-  Publishing is configured for it (see below).
-- `scripts/version-files.mjs` is the single source of truth for versioned
-  manifests and internal pins; `bump.mjs`, `release-commit.mjs`, and
-  `release-npm.mjs` all use it (desktop included).
+- **Preferred port:** `PLEXUS_PORT` / `--port`, default `7777`; the shell scans
+  up to 20 ports. A reachable Plexus dashboard is reused; otherwise the first
+  free port starts the bundled standalone server. If the window is full, an
+  OS-assigned port is used.
+- **Sidecar resolution:** packaged builds use the `externalBin` Node next to the
+  executable (`node` / `node.exe`); `PLEXUS_DESKTOP_NODE_BIN` overrides. Runtime
+  resolves to `<resource_dir>/plexus`; `PLEXUS_DESKTOP_RUNTIME_DIR` overrides.
+- **Server launch:** `node <runtime>/apps/web/server.js` with
+  `HOSTNAME=127.0.0.1`, `PORT=<port>`, `NODE_ENV=production`; stdout/stderr go
+  to the desktop log file. It starts directly (no CLI/Next subprocess) so quit
+  cleanup only needs to stop one Node process.
+- **Single instance:** `tauri-plugin-single-instance`; a second launch focuses
+  and shows the existing window (starting no second server).
+- **Tray/menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
+  `MCP Servers`, `Quit Plexus`; route entries show/focus and navigate the main
+  window.
+- **Window lifecycle:** closing the window hides it to the tray/menu bar instead
+  of quitting. `Quit Plexus`, Cmd+Q, and OS quit stop only the desktop-owned
+  Node process; a reused external server is left running.
+- **External links:** the navigation policy opens http(s)/mailto links outside
+  the app and denies unsafe schemes; internal loopback navigation stays in the
+  WebView.
+- **Startup failures:** loading transitions to an error page/dialog with the log
+  path; any owned child is terminated and the app exits. Tray creation failure
+  degrades gracefully on headless hosts.
+
+### Packaging And Release
+
+- Desktop runtime staging target: `apps/desktop/src-tauri/resources/plexus/`
+  containing `apps/web/server.js`, `.next/` (with `static/`), `public/`, minimal
+  `node_modules/`, and traced `packages/`; `sharp`/`@img` are pruned because the
+  dashboard does not use Next image optimization.
+- Node sidecar target: `apps/desktop/src-tauri/binaries/node-<triple>`
+  (`node-x86_64-pc-windows-msvc.exe` on Windows), downloaded from
+  `nodejs.org/dist/v20.19.6` and cached under `apps/desktop/.cache/node/`.
+- Tauri copies the resource target to `<resources>/plexus` and the sidecar to
+  the executable directory. `mainBinaryName` is `plexus-desktop`; do **not**
+  rename it back to `plexus` while the resource target is `plexus`: tauri-build
+  copies resources into `target/<triple>/<profile>/plexus`, which collides with
+  a binary of the same name and breaks linking.
+- `scripts/package.mjs` builds (`npm run build` unless `--skip-build`), stages,
+  validates config/version/binary names, runs Tauri with explicit bundles
+  (mac `app,dmg`; win `nsis`; linux `appimage,deb`; `--dir` uses unpacked
+  app/binary), and renames outputs to the 7 release asset names in
+  `apps/desktop/release/`. `--dir` is the sandbox-safe local smoke path.
+- Version sync: `tauri.conf.json` reads `../package.json`; `Cargo.toml` and
+  `Cargo.lock` must match and are included in `scripts/version-files.mjs`,
+  `bump.mjs`, `release-commit.mjs`, and the npm release preflight. The desktop
+  packaging validator fails on any mismatch.
+- Signing: no Tauri signing credentials are configured. macOS uses ad-hoc
+  `signingIdentity: "-"` with `hardenedRuntime: true` + `entitlements.plist`
+  (V8/JIT entitlements for Node 20; without them the sidecar aborts at startup);
+  Windows is unsigned. Old Electron `CSC_*` env vars are gone; Tauri signing env
+  (`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`/`APPLE_PASSWORD`/
+  `APPLE_TEAM_ID`, Windows certificate config) is documented in
+  `docs/desktop-release.md` as a follow-up. Keep the entitlements when enabling
+  Developer ID signing, and rebuild macOS artifacts after changing them.
+- Measured locally for v0.0.23 (macOS arm64, ad-hoc): app ~117 MiB uncompressed,
+  zip 40.5 MB vs v0.0.22 Electron zip 144.4 MB (~72% smaller). DMG and the other
+  platforms are measured from the release matrix; update the table in
+  `docs/desktop-release.md` after a release fills those numbers.
+- Release automation is unchanged in shape: `publish-npm.yml` is the single
+  tag/dispatch entry → verify matrix + browser E2E → four-platform
+  `release-desktop.yml` (Rust stable, Node sidecar cache, Tauri Linux deps,
+  `npm run dist:desktop`, artifact check) → npm Trusted Publishing → `release.yml`
+  release + `SHA256SUMS.txt` + exact 8-asset assertion.
+- CI adds a required Linux `desktop` job: Tauri Linux deps, Rust stable,
+  `npm run dist:desktop -- --linux --x64`, `cargo test`, and a Linux artifact
+  set check. The verify matrix remains Node/TS only; browser E2E is web-only.
 - Full build/signing/smoke documentation: `docs/desktop-release.md`.
-- Verified locally on macOS arm64 (ad-hoc, no secrets): `--dir`/zip packaging,
-  app launch, bundled CLI without system Node, routes, `SIGTERM` cleanup. DMG
-  was blocked by the sandbox (`hdiutil` EPERM). Windows NSIS and Linux
-  AppImage/deb were cross-built on macOS only as config smokes (not shippable
-  or launched); native CI runners build all platform artifacts.
 
-### Launch environment
+### Launch Environment
 
 - `PLEXUS_PORT` / `--port <port>`: preferred dashboard port (default `7777`).
-- `PLEXUS_DESKTOP_MODE=dev` / `--dev`: force Next dev mode (development builds).
-- `PLEXUS_CLI_BIN`: override the CLI entry (default: workspace
-  `plexus-agent-config` in dev, `<resources>/plexus/dist/bin.js` when packaged).
-- `PLEXUS_WEB_DIR`: passed through to the CLI web-dir lookup.
-- `PLEXUS_NODE_BIN`: run the CLI/Next server with a specific Node binary;
-  otherwise the desktop uses Electron's Node runtime
-  (`ELECTRON_RUN_AS_NODE=1`).
-- Release signing env: `CSC_LINK`, `CSC_NAME`, `CSC_KEY_PASSWORD`,
-  `CSC_IDENTITY_AUTO_DISCOVERY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
-  `APPLE_TEAM_ID`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`,
-  `APPLE_KEYCHAIN_PROFILE`, `APPLE_KEYCHAIN`, `WIN_CSC_LINK`,
-  `WIN_CSC_KEY_PASSWORD` (see `docs/desktop-release.md`).
+- `PLEXUS_DESKTOP_RUNTIME_DIR`: override the staged runtime directory (dev uses
+  `apps/desktop/src-tauri/resources/plexus`).
+- `PLEXUS_DESKTOP_NODE_BIN`: override the Node executable (dev uses the staged
+  sidecar path).
+- `PLEXUS_DESKTOP_LOG_DIR`: override the desktop log directory (default
+  `~/.config/plexus/desktop`).
+- `PLEXUS_NODE_BIN` / `PLEXUS_CLI_BIN` / `PLEXUS_WEB_DIR` are for the CLI/npm
+  server, not the desktop shell.
 
 Commands from the repo root:
 
 ```text
-npm run dev:desktop    # build desktop TS + launch Electron in dev mode
-npm run start:desktop  # build desktop TS + launch Electron (prefers .next)
-npm run build:desktop  # tsc for apps/desktop
-npm run test:desktop   # vitest for the shell + packaging modules
+npm run dev:desktop    # build + stage + tauri dev (production standalone dashboard)
+npm run build:desktop  # tsc for the Node-side desktop tooling
+npm run stage:desktop  # stage runtime + Node sidecar only
+npm run test:desktop   # vitest for staging/packaging/targets/node/artifacts
+npm run test:desktop:rust  # cargo test for the Tauri shell (stage runtime first)
 npm run dist:desktop   # build + stage + package (current platform/arch)
-npm run dist:desktop -- --mac --arm64           # e.g. macOS arm64 dmg + zip
+npm run dist:desktop -- --mac --arm64           # macOS arm64 dmg + zip
+npm run dist:desktop -- --mac --x64             # macOS x64 dmg + zip
 npm run dist:desktop -- --win --x64             # Windows NSIS
 npm run dist:desktop -- --linux --x64           # Linux AppImage + deb
 npm run dist:desktop -- --mac --arm64 --dir     # unpacked app for smoke tests
 ```
 
-The lifecycle is automated in `e2e/desktop/electron-smoke.spec.ts` (Playwright
-`_electron`): isolated HOME + ephemeral non-7777 port, launch/window title,
-dashboard routes (including the tray's `/market` route with a mocked
-`/api/market`, and `/agents/[id]`), hide-to-tray on window close, activate
-re-open, graceful quit that releases the owned server port, and a second Electron
-launch against the same profile that exits without starting another server
-(`npm run test:e2e:desktop`; requires `npm run build` and a display — Linux CI
-needs `xvfb-run -a`). The tray menu template and route callbacks are unit-tested
-in `apps/desktop/test/tray.test.ts`. Packaged-artifact launch smoke tests across
-all four targets and native tray automation remain manual/future work; Windows
-and Linux share the same menu/lifecycle code path and icon assets but packaged
-builds are not yet manually verified.
-
----
+The Electron Playwright smoke (`e2e/desktop/electron-smoke.spec.ts`,
+`npm run test:e2e:desktop`) was removed with Electron. Desktop coverage is now
+the Rust unit tests, the Vitest staging/packaging suites, the Linux CI build, and
+the manual checklist in `docs/desktop-release.md`; packaged launch smoke across
+all four targets and native tray automation remain manual/future work.
 
 ## 8. CLI And Scripts
 
@@ -1267,9 +1274,11 @@ The bootstrap logic is unit-tested in `packages/cli/test/start.test.ts`,
 must be `process.execPath`, never `npm`; positional ports must be honored) plus
 the desktop-facing `--dev`/`--host` flags and signal forwarding.
 
-This is convenient for the monorepo and `npm link`. A fully packaged
-zero-install `npx plexus` distribution is still a release-hardening item;
-`apps/web/next.config.mjs` does not currently use `output: "standalone"`.
+This is convenient for the monorepo and `npm link`. `apps/web/next.config.mjs`
+now uses `output: "standalone"`: the Tauri desktop stages that runtime directly
+(see section 7), while the CLI still runs `next start`/`next dev` and its npm
+tarball stays unchanged. A fully packaged zero-install `npx plexus` distribution
+is still a release-hardening item.
 
 ### Important Scripts
 
@@ -1277,23 +1286,23 @@ Root `package.json`:
 
 ```text
 npm run dev          # web dev server on :7777
-npm run dev:desktop  # Electron desktop shell in dev mode
-npm run start:desktop # Electron desktop shell, preferring a production build
-npm run build        # build core + web + cli + desktop
+npm run dev:desktop  # build + stage + tauri dev (production standalone dashboard)
+npm run build        # build core + web (standalone) + cli + desktop helper TS
 npm run build:core
 npm run build:cli
 npm run build:desktop
-npm run dist:desktop # build + stage runtime + package desktop app (current OS/arch)
+npm run stage:desktop # stage desktop runtime + Node 20.19.6 sidecar only
+npm run dist:desktop # build + stage + Tauri package (current OS/arch)
 npm run typecheck
 npm run test
 npm run test:core
 npm run test:cli
 npm run test:web    # web vitest: view-model + /api/skills/updates route
-npm run test:desktop
+npm run test:desktop # desktop Vitest: staging/node/targets/packaging/artifacts
+npm run test:desktop:rust # Rust shell tests (cargo test; stage runtime first)
 npm run test:scripts
-npm run test:e2e    # Playwright browser flow + Electron smoke (built artifacts + Chromium)
+npm run test:e2e    # Playwright browser E2E (built artifacts + Chromium)
 npm run test:e2e:web
-npm run test:e2e:desktop
 npm run test:all    # verify + E2E
 npm run check        # biome check
 npm run verify       # biome + core/cli/web/desktop/script tests + all builds
@@ -1307,18 +1316,17 @@ Web tests (`npm run test:web`) cover the Skills update view-model
 (`apps/web/test/skills-updates-route.test.ts`); they are part of
 `npm run verify`.
 
-Browser/Electron E2E is deliberately **not** part of `npm run verify`:
+Browser E2E is deliberately **not** part of `npm run verify`:
 `scripts/release-npm.mjs` runs `verify` inside the npm publish job without
-Chromium/Xvfb; E2E runs as a separate required gate in CI and the release
-pipeline instead. E2E runs against production build output (`npm run build`)
-and needs Playwright's Chromium:
+Chromium; E2E runs as a separate required gate in CI and the release pipeline
+instead. E2E runs against production build output (`npm run build`) and needs
+Playwright's Chromium:
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
 npm run build
 npx playwright install chromium    # Linux CI: npx playwright install --with-deps chromium
-npm run test:e2e                   # web + desktop projects, workers=1
-# Linux headless desktop smoke: xvfb-run -a npm run test:e2e
+npm run test:e2e                   # web project, workers=1
 ```
 
 - The web E2E (`e2e/web/skills-update.spec.ts`) starts `next start` on an
@@ -1326,26 +1334,22 @@ npm run test:e2e                   # web + desktop projects, workers=1
   only `/api/skills/updates`, so no test touches real Plexus state, real agent
   config, or GitHub. The same spec covers MCP agent overrides and delete using
   the real temp-store APIs.
-- The Electron E2E (`e2e/desktop/electron-smoke.spec.ts`) uses Playwright
-  `_electron`, strips an inherited `ELECTRON_RUN_AS_NODE`, uses its own temp
-  HOME and a non-7777 port, mocks `/api/market` for the tray's `/market` route,
-  covers `/agents/[id]`, and cleans up the owned server/port on quit (with a
-  port-owner safety net for crashes). A second test spawns another Electron
-  process against the same profile and asserts the single-instance lock makes it
-  exit without starting a second server. It passes `--no-sandbox --disable-gpu`
-  by default for sandboxed/headless hosts; override with
-  `PLEXUS_E2E_ELECTRON_FLAGS`.
-- Helpers fail with a build hint when `apps/web/.next`, `packages/*/dist`, or
-  `apps/desktop/dist` are missing. `npm run test:all` runs `verify` (which
-  builds) and then `test:e2e`.
+- The Electron Playwright project (`e2e/desktop/electron-smoke.spec.ts`,
+  `npm run test:e2e:desktop`) was removed with Electron. Desktop shell coverage
+  is the Rust unit tests (`npm run test:desktop:rust`), the staging/packaging
+  Vitest suites (`npm run test:desktop`), the Linux CI Tauri build, and the manual
+  checklist in `docs/desktop-release.md`.
+- Helpers fail with a build hint when `apps/web/.next` or `packages/*/dist` are
+  missing. `npm run test:all` runs `verify` (which builds) and then `test:e2e`.
 - CI wiring (`.github/workflows/ci.yml`): the `verify` matrix runs the full
   `npm run verify` + `npm run typecheck` on Ubuntu 20.19.6/20.x/22.x and macOS
   20.x/22.x (required) plus Windows 22.x (advisory). A separate required `e2e`
-  job on `ubuntu-24.04` installs Chromium + Electron runtime libs, builds, and
-  runs `xvfb-run -a npm run test:e2e`; macOS/Windows E2E jobs are advisory.
-  Caches cover npm, `.cache/electron`, `.cache/electron-builder`, and
-  `.cache/ms-playwright`. The release-asset guards and workflow topology are
-  covered by `npm run test:scripts` (`scripts/release-assets.test.mjs`,
+  job on `ubuntu-24.04` installs Chromium + deps, builds, and runs
+  `npm run test:e2e`; macOS/Windows E2E jobs are advisory. A required `desktop`
+  job on `ubuntu-24.04` installs Rust stable + Tauri Linux deps, runs
+  `npm run dist:desktop -- --linux --x64`, `cargo test`, and the Linux artifact
+  check. The release-asset guards and workflow topology are covered by
+  `npm run test:scripts` (`scripts/release-assets.test.mjs`,
   `scripts/workflows.test.mjs`).
 
 `scripts/ship.mjs` is the one-shot release path:
@@ -1361,41 +1365,47 @@ Do not run `ship` casually when the worktree contains user changes that should
 not be included.
 
 Version syncing lives in `scripts/version-files.mjs`: it lists the versioned
-manifests (including `apps/desktop/package.json`) and internal exact pins
-(`apps/web → core`, `apps/desktop → CLI`, `packages/cli → core` + `web`).
-`scripts/bump.mjs` updates manifests, pins, and both lockfile trees;
-`scripts/release-commit.mjs` commits the same file list; `scripts/release-npm.mjs`
-preflights versions and pins from it. `node scripts/bump.mjs --dry` prints the
-plan without writing.
+manifests (including `apps/desktop/package.json`), internal exact pins
+(`apps/web → core`, `packages/cli → core` + `web`), and the Tauri Cargo files
+(`apps/desktop/src-tauri/Cargo.toml` + `Cargo.lock`). `apps/desktop` no longer
+depends on the CLI. `scripts/bump.mjs` updates manifests, pins, both lockfile
+trees, and Cargo versions; `scripts/release-commit.mjs` commits the same file
+list; `scripts/release-npm.mjs` preflights versions, pins, and the Cargo version.
+`node scripts/bump.mjs --dry` prints the plan without writing.
 
 Desktop release steps (see `docs/desktop-release.md`):
 
-1. `npm run dist:desktop -- --<platform> --<arch>...` builds and packages the
-   current platform/arch into `apps/desktop/release/`.
+1. `npm run dist:desktop -- --<platform> --<arch>...` builds the standalone web
+   runtime, stages Node 20.19.6 + runtime into `src-tauri`, runs Tauri with
+   explicit bundles, and collects artifacts into `apps/desktop/release/`.
 2. Push a `vX.Y.Z` tag (or run `workflow_dispatch` on `publish-npm.yml` with an
    existing tag). `.github/workflows/publish-npm.yml` is the single release
-   orchestrator: resolve tag → verify matrix + required E2E → 4-platform desktop
-   artifacts (`release-desktop.yml`) → npm publish (Trusted Publishing) →
-   GitHub Release + `SHA256SUMS.txt` + asset assertions (`release.yml`).
-3. Signing is optional: configure the secrets from `docs/desktop-release.md`
-   to enable Developer ID signing + notarization (macOS) and Authenticode
-   signing (Windows). No secrets are currently configured; empty secrets produce
-   ad-hoc/unsigned builds, and no signing secrets are required for verify or E2E.
+   orchestrator: resolve tag → verify matrix + required browser E2E →
+   4-platform Tauri artifacts (`release-desktop.yml`, Rust stable + Node sidecar
+   cache + Tauri Linux deps) → npm publish (Trusted Publishing) → GitHub Release
+   + `SHA256SUMS.txt` + asset assertions (`release.yml`).
+3. Signing is not wired for Tauri yet: no signing credentials are configured, so
+   macOS is ad-hoc (`signingIdentity: "-"`) and Windows is unsigned. Old
+   Electron-builder `CSC_*` secrets are no longer read. Tauri signing env vars
+   are documented in `docs/desktop-release.md` as a follow-up; no signing secrets
+   are required for verify, E2E, or CI.
 
 ### CI/CD Quality Gates
 
 - `.github/workflows/ci.yml` runs on PRs and pushes to `master`:
   - `verify` matrix calls reusable `_verify.yml` on Ubuntu 20.19.6 / 20.x / 22.x
     and macOS 20.x / 22.x (required) plus Windows 22.x (advisory). Each leg runs
-    `npm run verify` followed by `npm run typecheck`; Electron's binary download
-    is skipped there (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`).
+    `npm run verify` followed by `npm run typecheck`; verify builds the Next
+    standalone output and desktop helper TypeScript but does not compile Tauri.
   - `e2e` calls reusable `_e2e.yml` on `ubuntu-24.04` (required): builds the
-    workspaces, installs Chromium + Xvfb + Electron runtime libs (GTK3,
-    libnotify, libsecret, xss/xtst, xdg-utils), runs
-    `xvfb-run -a npm run test:e2e`, and uploads traces on failure.
-  - `e2e-advisory` runs the same E2E workflow on macOS/Windows with
-    `advisory: true`; hosted-runner GUI/tray quirks stay visible without
-    becoming required gates.
+    workspaces, installs Chromium + deps, runs `npm run test:e2e` (web), and
+    uploads traces on failure.
+  - `desktop` runs on `ubuntu-24.04` (required): Rust stable + Tauri Linux
+    system dependencies, `npm run dist:desktop -- --linux --x64`, `cargo test`,
+    and the Linux artifact-set check.
+  - `e2e-advisory` runs the same browser E2E workflow on macOS/Windows with
+    `advisory: true`; hosted-runner browser quirks stay visible without becoming
+    required gates.
   - Windows hardening: `.gitattributes` forces LF checkout (`* text=auto eol=lf`;
     binary assets are unset) so Biome does not report hundreds of CRLF
     diagnostics on Windows checkouts. Windows build/test/package steps also set
@@ -1403,7 +1413,8 @@ Desktop release steps (see `docs/desktop-release.md`):
     Next's build glob fails with EPERM on the default profile's
     `Application Data` junction. This isolation lives in `_verify.yml`,
     `_e2e.yml`, and the Windows matrix leg of `release-desktop.yml`. Windows
-    verify/E2E jobs remain advisory until CI proves them reliable.
+    verify/E2E jobs remain advisory until CI proves them reliable; Windows
+    desktop packaging is built in the release matrix.
 - Reusable workflows are `_verify.yml`, `_e2e.yml`, `release-desktop.yml`, and
   `release.yml`. `continue-on-error` is applied inside the reusable verify/E2E
   jobs (`inputs.advisory`) because GitHub Actions does not allow it on a caller
@@ -1535,40 +1546,39 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/api/backups
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/debug
 ```
 
-For desktop shell changes, run the focused tests/build, the automated E2E
-smoke, and a manual smoke:
+For desktop shell changes, run the focused Node + Rust tests, a Tauri build,
+and a manual smoke:
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
 cd /path/to/Plexus
-npm run test:desktop
-npm run build            # E2E needs built core/cli/web/desktop artifacts
-npx playwright install chromium
-npm run test:e2e:desktop
-npm run start:desktop
+npm run test:desktop             # staging/packaging/targets/node/artifacts
+npm run stage:desktop            # stage runtime + Node 20.19.6 sidecar
+CARGO_HOME=/tmp/plexus-cargo-home npm run test:desktop:rust
+npm run dist:desktop -- --mac --arm64 --dir   # or --mac zip? use --dir in sandbox
 ```
 
-Manual desktop smoke: the dashboard opens in a window; the tray/menu bar icon
-lists the routes; closing the window keeps the app in the tray; a second launch
-focuses the existing instance instead of starting a second server; `Quit Plexus`
-stops the owned server and releases its port. When a Plexus server is already
-running on the preferred port, the shell should reuse it; quitting the desktop
-app must leave that external server running.
+Manual desktop smoke: the dashboard opens in a native Tauri window; the
+tray/menu bar lists the routes; closing the window keeps the app in the tray; a
+second launch focuses the existing instance instead of starting a second server;
+`Quit Plexus` stops the owned Node server and releases its port. When a Plexus
+server is already running on the preferred port, the shell should reuse it;
+quitting the desktop app must leave that external server running. Run with a
+temp `HOME`/`USERPROFILE` and inspect `~/.config/plexus/desktop/server.log`.
 
-Browser-level Skills update flow and Electron smoke (separate from `verify`):
+Browser-level Skills update flow (separate from `verify`):
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
 cd /path/to/Plexus
 npm run verify              # biome + all unit suites + all builds
 npx playwright install chromium
-npm run test:e2e            # web + desktop projects
-# Linux headless desktop: xvfb-run -a npm run test:e2e
+npm run test:e2e            # web project (Skills updates + MCP overrides)
 ```
 
 The E2E harness uses temporary HOME directories and ephemeral loopback ports,
-never port 7777; it intercepts `/api/skills/updates` in the web flow and does
-not navigate `/market` in the Electron smoke, so no test calls live GitHub.
+never port 7777; it intercepts `/api/skills/updates` in the web flow, so no test
+calls live GitHub.
 
 Workflow YAML can be checked with any YAML parser or `actionlint` (not a repo
 dependency); the release-asset guards and workflow topology are covered by
@@ -1581,14 +1591,13 @@ package smoke:
 ```bash
 npm run test:desktop
 npm run test:scripts
-# Sandbox/CI-safe cache dirs; use --dir or `--mac zip` where hdiutil is blocked.
-ELECTRON_BUILDER_CACHE=/tmp/plexus-electron-builder-cache \
-  npm run dist:desktop -- --mac --arm64 --dir
-# Verify the app is self-contained (minimal PATH, Electron-as-Node bundled CLI):
-#   <app>/Contents/MacOS/Plexus <app>/Contents/Resources/plexus/dist/bin.js help
+# Sandbox-safe unpacked build; DMGs need a host where hdiutil is allowed.
+npm run dist:desktop -- --mac --arm64 --dir
+# Verify the app is self-contained (minimal PATH, bundled Node sidecar):
+#   <app>/Contents/MacOS/plexus-desktop  (launch; resources live in Contents/Resources/plexus)
 ```
 
-The full per-OS tray/window/dashboard checklist and signing-secret setup live in
+The full per-OS tray/window/dashboard checklist and Tauri signing notes live in
 `docs/desktop-release.md`.
 
 After sync-related changes, also verify no inline backup residue:
@@ -1655,9 +1664,9 @@ Current limitations:
   workflows are manual.
 - Custom agents are instruction-file registry records only.
 - Skill update statuses and one-click updates are covered at the view-model,
-  API-route, and browser (Playwright) layers. Browser/Electron E2E runs in CI
-  and the release gate as a separate job, so `npm run verify` alone still does
-  not run those flows.
+  API-route, and browser (Playwright) layers. Browser E2E runs in CI and the
+  release gate as a separate job, so `npm run verify` alone still does not run
+  those flows.
 - Skill updates cover single-skill tracked repos through the recorded
   `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
@@ -1668,36 +1677,40 @@ Current limitations:
 - Windows is best-effort: the Windows verify and E2E CI jobs are advisory, and
   packaged Windows builds are not manually verified yet. Windows jobs check out
   LF (`.gitattributes`) and isolate `USERPROFILE`/`HOME` for build/test/package
-  steps, but remain advisory until CI proves them stable.
-- No signing/notarization secrets are configured yet, so published desktop
-  artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
-  are added (partial Apple credentials fail the macOS job by design). CI can
+  steps, but remain advisory until CI proves them stable. Windows Tauri builds
+  are produced by the release matrix and need WebView2 at runtime.
+- Tauri signing/notarization is not wired yet: no signing credentials are
+  configured, macOS is ad-hoc (`signingIdentity: "-"`), and Windows is
+  unsigned. Old Electron-builder `CSC_*` secrets are no longer read; the Tauri
+  env vars are documented in `docs/desktop-release.md` as a follow-up. CI can
   verify artifact names, checksums, and release asset lists, but Gatekeeper
   acceptance, notarization/stapling, Authenticode chain/SmartScreen, and
-  installer UX require signing secrets and/or real hardware.
-- The tray menu and window lifecycle are automated via Playwright `_electron`
-  on macOS (plus the dev-shell/package smoke); Windows/Linux packaged builds
-  come from the release workflow but are not manually verified yet. Linux
-  desktop E2E runs under Xvfb with Electron runtime libs installed by CI; tray
-  creation degrades gracefully (no tray icon) when the host has no
-  tray/AppIndicator host.
-- Browser/Electron E2E requires a prior `npm run build` plus Playwright's
-  Chromium download; it is intentionally kept out of `npm run verify` and runs
-  as a separate required CI/release job (macOS/Windows E2E jobs are advisory).
+  installer UX require signing credentials and/or real hardware.
+- Tauri desktop coverage is Rust unit tests (shell/probe/config/navigation/tray/
+  server), Vitest staging/packaging tests, the Linux `desktop` CI build, and the
+  manual checklist in `docs/desktop-release.md`. Packaged launch/tray automation
+  on macOS/Windows/Linux and a WebDriver/launch smoke are future work; Linux
+  tray creation degrades gracefully when no tray/AppIndicator host exists.
+- Browser E2E requires a prior `npm run build` plus Playwright's Chromium
+  download; it is intentionally kept out of `npm run verify` and runs as a
+  separate required CI/release job (macOS/Windows E2E jobs are advisory).
 - Node support is `^20.19.0 || >=22.12.0` (Vite 8); `.nvmrc` pins `20.19.6`.
   Node 20.17 is unsupported. CI tests Node 20.19.6/20.x/22.x; local validation
   used Node 22.23.2.
 - The desktop shell has no compact menu bar panel, launch-at-login, or
   auto-update (explicitly out of scope for the shell).
 - Release automation is a single orchestrator (`publish-npm.yml`), gated on
-  verify + E2E and desktop builds, with `SHA256SUMS.txt` and release asset
-  assertions. Recovery re-dispatch rebuilds the full pipeline and targets tags
-  that include the desktop/release pipeline (v0.0.20+); pre-#20 tags cannot be
-  rebuilt through the orchestrator because they predate the desktop workflow.
+  verify + browser E2E + desktop Tauri builds, with `SHA256SUMS.txt` and release
+  asset assertions. Recovery re-dispatch rebuilds the full pipeline and targets
+  tags that include the desktop/release pipeline (v0.0.20+); pre-#20 tags cannot
+  be rebuilt through the orchestrator because they predate the desktop workflow.
   `publish-npm.yml` cannot be renamed without reconfiguring npm Trusted
   Publishing.
 - macOS DMG creation needs a host where `hdiutil` can create disk images; use
-  `--mac zip` or `--dir` in restricted sandboxes.
+  `--dir` in restricted sandboxes. Tauri shell builds also need Rust 1.85+ and
+  platform system dependencies (WebKitGTK on Linux, MSVC/WebView2 on Windows);
+  `npm run verify` alone does not compile the Rust crate, so CI's `desktop` job
+  and the release matrix are the compile gate.
 
 Recently important fixes that must not regress:
 
@@ -1709,23 +1722,20 @@ Recently important fixes that must not regress:
 - Instruction file edits snapshot with `snapshotSingleFile()`.
 - Debug snapshots must not include file contents.
 - Desktop window close hides to the tray instead of quitting; Quit stops only
-  the server the desktop owns and waits for the whole CLI/Next process group to
-  exit before the app quits.
+  the Node server the desktop owns (one process, started directly from
+  `apps/web/server.js`) and leaves a reused external server running.
 - Desktop reuses an existing Plexus server when one is running and starts at
-  most one app-level server; shell-spawned Next binds `127.0.0.1` only.
-- Desktop Chromium user data stays under `~/.config/plexus/desktop/`, not an
-  OS-specific app-support directory.
-- Closing the loading window during startup must not stop the dashboard server
-  or quit the app.
-- Packaged builds resolve the bundled CLI from `<resources>/plexus/dist/bin.js`
-  and never require a system Node; the runtime must stay outside `app.asar` and
-  under a non-root `node_modules` inside the `extraResources` source directory.
-- Packaged builds always run production output (`--dev` is ignored when
-  packaged); CI/local builds without signing secrets must stay buildable
-  (ad-hoc macOS signing, unsigned Windows).
-- `scripts/version-files.mjs` must include every workspace manifest and
-  internal pin; `version-files.test.mjs` discovers workspaces from the root
-  `package.json` and fails when one is missing (this caught `apps/desktop`).
+  most one app-level server; the bundled Node server binds `127.0.0.1` only.
+- The desktop runtime lives at `<resources>/plexus` and the Node sidecar next to
+  the executable (`plexus-desktop`); packaged builds never require system Node.
+  The Tauri binary must not be named `plexus` while the resource target is
+  `plexus` (tauri-build target-dir collision).
+- Tauri builds run production output only; CI/local builds without signing
+  secrets must stay buildable (ad-hoc macOS signing, unsigned Windows).
+- `scripts/version-files.mjs` must include every workspace manifest, internal
+  pin, and the Tauri Cargo files; `version-files.test.mjs` discovers workspaces
+  from the root `package.json` and fails when one is missing (this caught
+  `apps/desktop`).
 - `plexus skills update` reports the backup path and per-agent results for
   post-write `sync-failed` outcomes (both single and update-all).
 - `/api/skills/updates` rejects malformed/non-object JSON bodies with `400`
@@ -1739,12 +1749,14 @@ Recently important fixes that must not regress:
 - The release timestamp guard (`scripts/verify-release.mjs`) must run before
   uploading assets; it can delete/recreate a backdated release and would drop
   attached assets.
-- CI must keep browser/Electron E2E out of `npm run verify` (the npm publish
-  job runs verify without Chromium/Xvfb) and run the E2E gate separately.
+- CI must keep browser E2E out of `npm run verify` (the npm publish job runs
+  verify without Chromium) and run the E2E gate separately.
 - Node 20.17 fails web Vitest config loading; `.nvmrc` (20.19.6) and root
   `engines.node` (`^20.19.0 || >=22.12.0`) are the supported floor (Vite 8).
-- Signing remains conditional: empty secrets must produce ad-hoc/unsigned
-  builds, and verify/E2E jobs must not require signing secrets.
+- Tauri signing credentials are not configured: macOS stays ad-hoc
+  (`signingIdentity: "-"`), Windows stays unsigned, and verify/E2E/CI jobs must
+  not require signing secrets. Do not reintroduce Electron-builder `CSC_*`
+  assumptions without wiring Tauri's signing env.
 - Windows CI/build must keep LF checkouts (`.gitattributes`) and isolated
   `USERPROFILE`/`HOME` during Next builds/packaging; otherwise Biome reports
   CRLF errors and Next's glob fails with EPERM on the `Application Data` profile
@@ -1790,16 +1802,16 @@ Recently important fixes that must not regress:
 | CLI | `packages/cli/src/bin.ts` |
 | CLI dashboard bootstrap | `packages/cli/src/start.ts` |
 | CLI skill update commands | `packages/cli/src/skills.ts` |
-| Desktop Electron entry / lifecycle | `apps/desktop/src/main.ts` |
-| Desktop server reuse/start/stop | `apps/desktop/src/server.ts` |
-| Desktop launch config / env / packaged CLI paths | `apps/desktop/src/runtime.ts` |
-| Desktop signing plan + electron-builder config | `apps/desktop/src/packaging.ts` |
-| Desktop runtime staging (CLI + web + deps) | `apps/desktop/src/staging.ts` |
-| Desktop package script | `apps/desktop/scripts/package.mjs` |
-| Desktop tray routes and menu | `apps/desktop/src/tray.ts` |
-| Desktop navigation / external-link policy | `apps/desktop/src/navigation.ts` |
-| Desktop tray/app icons | `apps/desktop/assets/` |
-| Packaged app icons (icns/ico/png set) | `apps/desktop/build/` |
+| Tauri shell entry / window+tray lifecycle | `apps/desktop/src-tauri/src/{main,lib,app}.rs` |
+| Tauri Node sidecar lifecycle | `apps/desktop/src-tauri/src/server.rs` |
+| Tauri port probe / Plexus detection | `apps/desktop/src-tauri/src/probe.rs` |
+| Tauri env/config/runtime paths | `apps/desktop/src-tauri/src/config.rs` |
+| Tauri tray routes/menu | `apps/desktop/src-tauri/src/tray.rs` |
+| Tauri navigation / external-link policy | `apps/desktop/src-tauri/src/navigation.rs` |
+| Tauri config (resources/sidecar/signing) | `apps/desktop/src-tauri/tauri.conf.json` |
+| Desktop target/Node/staging/packaging helpers | `apps/desktop/src/{targets,node,staging,packaging,artifacts}.ts` |
+| Desktop stage/dev/package scripts | `apps/desktop/scripts/{stage,dev,package}.mjs` |
+| Desktop icon/tray assets | `apps/desktop/src-tauri/icons/` |
 | CI workflows (verify matrix + E2E) | `.github/workflows/ci.yml`, `_verify.yml`, `_e2e.yml` |
 | Release orchestrator (npm Trusted Publishing entry) | `.github/workflows/publish-npm.yml` |
 | Desktop release build helper | `.github/workflows/release-desktop.yml` |
@@ -1807,7 +1819,7 @@ Recently important fixes that must not regress:
 | Release artifact/checksum/asset guard | `scripts/release-assets.mjs` |
 | Workflow topology tests | `scripts/workflows.test.mjs` |
 | Desktop build/signing/release docs + smoke checklist | `docs/desktop-release.md` |
-| Versioned manifests + internal pins | `scripts/version-files.mjs` |
+| Versioned manifests + Cargo versions + internal pins | `scripts/version-files.mjs` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |
 | Dashboard | `apps/web/app/page.tsx` |
 | Skills market UI | `apps/web/components/skills-market.tsx` |
@@ -1827,8 +1839,9 @@ Recently important fixes that must not regress:
 | Skill update core failure/backup tests | `packages/core/test/skill-updates.test.ts`, `packages/core/test/backup-skill-update.test.ts` |
 | CLI skill command tests | `packages/cli/test/skills.test.ts`, `packages/cli/test/bin-skills.test.ts` |
 | Browser-level Skills update + MCP agent-override E2E | `e2e/web/skills-update.spec.ts` (+ `e2e/web/harness.ts`) |
-| Electron launch/window/quit smoke | `e2e/desktop/electron-smoke.spec.ts` (+ `e2e/support/`) |
-| Playwright config (web + desktop projects) | `playwright.config.ts` |
+| Tauri shell tests | `apps/desktop/src-tauri/src/*.rs` (`cargo test`) |
+| Desktop staging/packaging tests | `apps/desktop/test/` |
+| Playwright config (web project) | `playwright.config.ts` |
 | Refactor docs | `docs/refactor/` |
 
 ---
