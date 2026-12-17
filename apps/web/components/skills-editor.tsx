@@ -66,8 +66,6 @@ const AGENT_LABELS: Record<string, string> = {
 const COPY = {
   en: {
     uniqueSkills: (count: number) => `${count} unique skill${count === 1 ? "" : "s"}`,
-    inPersonalStore: (count: number) => `${count} in personal store`,
-    nativeOnly: (count: number) => `${count} native-only`,
     filterPlaceholder: "Filter skill…",
     agentOverrides: (count: number) =>
       count > 0 ? `Agent overrides (${count})` : "Agent overrides",
@@ -195,8 +193,6 @@ const COPY = {
   },
   zh: {
     uniqueSkills: (count: number) => `${count} 个技能`,
-    inPersonalStore: (count: number) => `个人 store 中 ${count} 个`,
-    nativeOnly: (count: number) => `仅原生 ${count} 个`,
     filterPlaceholder: "筛选技能…",
     agentOverrides: (count: number) => (count > 0 ? `按 Agent 配置（${count}）` : "按 Agent 配置"),
     agentOverridesTitle: "默认所有已安装 Agent 共用同一份配置；仅在需要单独开关时展开。",
@@ -545,11 +541,13 @@ function buildBatchFeedback(outcome: BatchUpdateOutcome, copy: Copy): UpdateFeed
 }
 
 export function SkillsEditor({
+  title,
   initial,
   agents,
   displayNames,
   installed,
 }: {
+  title: string;
   initial: Row[];
   agents: string[];
   displayNames: Record<string, string>;
@@ -817,10 +815,14 @@ export function SkillsEditor({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs tracking-[0.02em] text-plexus-text-3">
-          {copy.uniqueSkills(rows.length)} ·{" "}
-          {copy.inPersonalStore(rows.filter((r) => r.authority === "personal").length)} ·{" "}
-          {copy.nativeOnly(rows.filter((r) => r.authority === "native").length)}
+        <div className="flex items-center gap-2.5">
+          <h1 className="plexus-display">{title}</h1>
+          <span
+            className="inline-flex h-6 min-w-6 items-center justify-center rounded-full border border-plexus-border bg-plexus-surface-2 px-2 text-xs font-medium text-plexus-text-3"
+            title={copy.uniqueSkills(rows.length)}
+          >
+            {rows.length}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">

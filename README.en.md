@@ -114,6 +114,14 @@ Partial write changes only the MCP section and preserves the auth, history, prof
 
 Settings → Agent Catalog also lists manual presets for Windsurf, Kiro, VS Code Copilot, Cline, Roo Code, Continue, and others. Tools without a native adapter can register a custom instruction file as a custom agent for viewing, editing, and backups.
 
+## MCP Servers
+
+MCP servers use one shared config across all installed agents by default. Open **Agent overrides** only when you need per-agent switches; non-unified rows keep a **Custom** marker. MCP has no upstream version source, so there is no Update action here — only add, delete, and per-agent toggles.
+
+<p align="center">
+  <img src="docs/assets/readme/mcp-en.png" alt="Plexus MCP Servers" width="860" />
+</p>
+
 ## Skill Market
 
 **Skill Market** browses, searches, and paginates community skills ranked by GitHub stars. Install one into the personal store with a click; Plexus records the source and syncs it to every enabled agent. Only single-skill repos are accepted: `SKILL.md` must have valid frontmatter with a non-empty `name`, and resource paths must stay inside the repo.

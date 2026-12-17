@@ -174,7 +174,7 @@ Plexus/
 ├── e2e/                           # Playwright browser + Electron smoke tests (not in `verify`)
 │   ├── package.json               # nested ESM marker for Playwright test files
 │   ├── support/                   # build guard, isolated HOME, port/process cleanup, Next/Electron harnesses
-│   ├── web/skills-update.spec.ts  # browser-level Skills update flow (mocked /api/skills/updates)
+│   ├── web/skills-update.spec.ts  # Skills update + MCP agent-override browser flow
 │   └── desktop/electron-smoke.spec.ts  # Electron launch/routes/hide-to-tray/quit smoke
 ├── docs/refactor/                 # PRD, design, architecture, mockups
 ├── docs/desktop-release.md        # desktop build/signing/release + smoke checklist
@@ -656,7 +656,9 @@ Core functions: `checkSkillUpdate(id)`, `checkSkillUpdates()`,
 Skills page UI: `apps/web/components/skills-editor.tsx` merges
 `GET /api/skills/effective` with `GET /api/skills/updates` through the pure
 view-model in `apps/web/lib/skill-updates.ts` (unit-tested in
-`apps/web/test/skill-updates.test.ts`). The panel checks updates on mount and
+`apps/web/test/skill-updates.test.ts`). The page uses a compact title + count
+header with the search/filter and action controls on the same row (no page
+description), matching the MCP page. The panel checks updates on mount and
 on Refresh; per-row status is one of update available, local modified, up to
 date, untracked, check failed, or checking. The table has Skill / Layer /
 Current / Latest / Action columns: Current shows the installed commit (plus a
@@ -915,11 +917,20 @@ Component: `apps/web/components/mcp-editor.tsx`.
 
 Current behavior:
 
+- compact title + count header with Agent overrides / Add MCP on the same
+  row; no page-level description; all copy is localized EN/ZH via `useLanguage`
 - table rows come from `getEffectiveMcp()`
+- table columns are ID / Layer / Command / Action; per-agent checkbox columns
+  are collapsed behind the **Agent overrides** toggle by default (same pattern
+  and styling as Skills, in-memory expand state)
+- collapsed rows that are not enabled for every installed agent show a Custom
+  marker, and the toggle label includes the custom-row count
 - personal rows can be toggled or deleted
 - native rows can be toggled, which promotes them to personal
 - team rows are read-only in the UI
 - adding a row writes the personal MCP list through `/api/mcp`, then syncs
+- MCP has no upstream version/source metadata, so the page intentionally has no
+  current/latest or Update action
 
 ### Skills `/skills`
 
@@ -927,6 +938,8 @@ Component: `apps/web/components/skills-editor.tsx`.
 
 Current behavior mirrors MCP, plus the market update workflow:
 
+- compact title + count header (search / Agent overrides / Add Skill on the
+  same row); no page-level description
 - rows come from `getEffectiveSkills()`
 - native rows promote to personal on toggle
 - personal rows can be created/deleted
@@ -956,8 +969,9 @@ Current behavior mirrors MCP, plus the market update workflow:
   native-to-personal promotion also re-checks statuses
 - English and Chinese copy is built into the component via `useLanguage()`
 - the add/delete/toggle flows and the Dashboard Sync CTA remain unchanged;
-  `e2e/web/skills-update.spec.ts` covers the collapsed/expanded Agent overrides
-  behavior and persistence of custom per-agent config
+  `e2e/web/skills-update.spec.ts` covers the Skills update flow plus the
+  collapsed/expanded Agent overrides behavior and persistence of custom
+  per-agent config for both Skills and MCP
 
 The pure merge/planning/result-parsing logic lives in
 `apps/web/lib/skill-updates.ts` and is covered by
@@ -965,10 +979,10 @@ The pure merge/planning/result-parsing logic lives in
 status mapping and validation are covered by
 `apps/web/test/skills-updates-route.test.ts`. The browser flow is covered by
 `e2e/web/skills-update.spec.ts` (Playwright + real Next server + temp HOME; only
-`/api/skills/updates` is intercepted, so no live GitHub). The view-model tests
-include the safety rule that team/native rows and personal skills without a
-check result or recorded source are treated as untracked and never offer an
-update.
+`/api/skills/updates` is intercepted, so no live GitHub; MCP toggle/delete hit
+the real APIs against the temp store). The view-model tests include the safety
+rule that team/native rows and personal skills without a check result or
+recorded source are treated as untracked and never offer an update.
 
 ### Market `/market`
 
@@ -1310,7 +1324,8 @@ npm run test:e2e                   # web + desktop projects, workers=1
 - The web E2E (`e2e/web/skills-update.spec.ts`) starts `next start` on an
   ephemeral loopback port with a temporary `HOME`/`USERPROFILE` and intercepts
   only `/api/skills/updates`, so no test touches real Plexus state, real agent
-  config, or GitHub.
+  config, or GitHub. The same spec covers MCP agent overrides and delete using
+  the real temp-store APIs.
 - The Electron E2E (`e2e/desktop/electron-smoke.spec.ts`) uses Playwright
   `_electron`, strips an inherited `ELECTRON_RUN_AS_NODE`, uses its own temp
   HOME and a non-7777 port, mocks `/api/market` for the tray's `/market` route,
@@ -1804,13 +1819,14 @@ Recently important fixes that must not regress:
 | Rules API | `apps/web/app/api/rules/route.ts` |
 | Rules UI | `apps/web/components/rules-panel.tsx` |
 | Skill updates API | `apps/web/app/api/skills/updates/route.ts` |
-| Skills page UI (update statuses, actions, i18n) | `apps/web/components/skills-editor.tsx` |
+| Skills page UI (compact header, versions, actions, agent overrides, i18n) | `apps/web/components/skills-editor.tsx` |
+| MCP page UI (compact header, agent overrides, delete, i18n) | `apps/web/components/mcp-editor.tsx` |
 | Skill update view-model (pure merge/planning/result parsing) | `apps/web/lib/skill-updates.ts` |
 | Skill update view-model tests | `apps/web/test/skill-updates.test.ts` |
 | Skill update API route tests | `apps/web/test/skills-updates-route.test.ts` |
 | Skill update core failure/backup tests | `packages/core/test/skill-updates.test.ts`, `packages/core/test/backup-skill-update.test.ts` |
 | CLI skill command tests | `packages/cli/test/skills.test.ts`, `packages/cli/test/bin-skills.test.ts` |
-| Browser-level Skills update E2E | `e2e/web/skills-update.spec.ts` (+ `e2e/web/harness.ts`) |
+| Browser-level Skills update + MCP agent-override E2E | `e2e/web/skills-update.spec.ts` (+ `e2e/web/harness.ts`) |
 | Electron launch/window/quit smoke | `e2e/desktop/electron-smoke.spec.ts` (+ `e2e/support/`) |
 | Playwright config (web + desktop projects) | `playwright.config.ts` |
 | Refactor docs | `docs/refactor/` |

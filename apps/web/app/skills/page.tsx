@@ -10,16 +10,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const COPY = {
-  en: {
-    title: "Skills",
-    description:
-      "All skills across your agents and the Plexus store. See current and latest versions, update tracked skills, and use Agent overrides only when you need per-agent control.",
-  },
-  zh: {
-    title: "技能",
-    description:
-      "汇总所有 Agent 和 Plexus store 里的技能。查看当前/最新版本、更新已跟踪的技能；默认所有已安装 Agent 共用一份配置，需要单独开关时再展开「按 Agent 配置」。",
-  },
+  en: { title: "Skills" },
+  zh: { title: "技能" },
 };
 
 export default async function SkillsPage() {
@@ -34,17 +26,12 @@ export default async function SkillsPage() {
   const visibleAgents = ALL_AGENTS.filter((agent) => installed[agent]);
 
   return (
-    <div className="space-y-8">
-      <header>
-        <h1 className="plexus-display mb-2">{copy.title}</h1>
-        <p className="max-w-2xl text-sm leading-relaxed text-plexus-text-2">{copy.description}</p>
-      </header>
-      <SkillsEditor
-        initial={rows}
-        agents={visibleAgents}
-        displayNames={AGENT_DISPLAY_NAMES}
-        installed={installed}
-      />
-    </div>
+    <SkillsEditor
+      title={copy.title}
+      initial={rows}
+      agents={visibleAgents}
+      displayNames={AGENT_DISPLAY_NAMES}
+      installed={installed}
+    />
   );
 }

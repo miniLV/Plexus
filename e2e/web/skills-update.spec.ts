@@ -14,11 +14,14 @@ import {
 } from "./harness.js";
 
 /**
- * Browser-level coverage for the Skills update flow on `/skills`.
+ * Browser-level coverage for the Skills update flow on `/skills` and the MCP
+ * agent-overrides flow on `/mcp`.
  *
- * The page, SSR, `/api/skills/effective`, and the temporary Plexus store are
- * real. Only `/api/skills/updates` is intercepted in the browser, so statuses
- * and update outcomes come from a controlled fixture and never touch GitHub.
+ * The pages, SSR, `/api/skills/effective`, `/api/mcp/effective`, and the
+ * temporary Plexus store are real. Only `/api/skills/updates` is intercepted
+ * in the browser, so statuses and update outcomes come from a controlled
+ * fixture and never touch GitHub. Both suites share one harness because the
+ * core module binds its store path to the worker's temporary HOME at import.
  */
 
 const FRESH: SeedSpec = { id: "fresh-skill", name: "Fresh Skill", status: "update-available" };
@@ -602,5 +605,93 @@ test.describe("Skills update flow (browser)", () => {
     await expect(
       skillRow(page, "Fresh Skill").getByText("Up to date", { exact: true }),
     ).toBeVisible();
+  });
+});
+
+async function seedMcpServers() {
+  if (!harness) throw new Error("harness not started");
+  await harness.seed([]);
+  const allAgents = [...harness.core.ALL_AGENTS];
+  await harness.core.writeMCP("personal", [
+    {
+      id: "context7",
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+      description: "Documentation context",
+      layer: "personal",
+      enabledAgents: allAgents,
+    },
+    {
+      id: "openai-docs",
+      command: "npx",
+      args: ["-y", "mcp-remote", "https://developers.openai.com/mcp"],
+      description: "OpenAI developer docs",
+      layer: "personal",
+      enabledAgents: allAgents,
+    },
+  ]);
+}
+
+test.describe("MCP Servers (browser)", () => {
+  test("keeps agent overrides collapsed by default and remembers custom config", async ({
+    page,
+  }) => {
+    await seedMcpServers();
+    await page.goto(`${harness!.baseUrl}/mcp`);
+
+    await expect(page.getByRole("heading", { name: "MCP Servers", exact: true })).toBeVisible();
+    const row = page.getByRole("row", { name: /context7/ });
+    await expect(row).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Command", exact: true })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "Codex", exact: true })).toHaveCount(0);
+    const toggle = page.getByRole("button", { name: /Agent overrides/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(
+      row.getByRole("button", { name: "Delete context7 from Plexus and all agents" }),
+    ).toBeVisible();
+    await expect(row.locator('input[type="checkbox"]')).toHaveCount(0);
+
+    await toggle.click();
+
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Codex", exact: true })).toBeVisible();
+    await expect(
+      page.getByText("Per-agent overrides are advanced.", { exact: false }),
+    ).toBeVisible();
+    const claude = row.locator('input[type="checkbox"]').first();
+    await expect(claude).toBeChecked();
+
+    // Controlled checkbox updates only after the toggle API reloads the row.
+    await claude.click();
+    await expect(row.locator('input[type="checkbox"]').first()).not.toBeChecked();
+    await expect(page.getByRole("button", { name: /Agent overrides \(1\)/ })).toBeVisible();
+
+    await toggle.click();
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(row.getByText("Custom", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "MCP Servers", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Agent overrides \(1\)/ })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("row", { name: /context7/ }).getByText("Custom", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("removes an MCP server through the confirmation dialog", async ({ page }) => {
+    await seedMcpServers();
+    await page.goto(`${harness!.baseUrl}/mcp`);
+
+    const row = page.getByRole("row", { name: /context7/ });
+    await row.getByRole("button", { name: "Delete context7 from Plexus and all agents" }).click();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    await expect(page.getByRole("alertdialog")).toContainText("Remove MCP server?");
+    await page.getByRole("button", { name: "Remove MCP", exact: true }).click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page.getByRole("row", { name: /context7/ })).toHaveCount(0);
+    await expect(page.getByRole("row", { name: /openai-docs/ })).toBeVisible();
   });
 });

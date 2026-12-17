@@ -114,6 +114,14 @@ Partial write 只重写 MCP section，保留同一文件里由 Agent 自己管�
 
 Settings → Agent Catalog 还提供 Windsurf、Kiro、VS Code Copilot、Cline、Roo Code、Continue 等 manual preset；没有 native adapter 的工具可以登记自定义 instruction file 作为 custom agent（目前用于查看、编辑、备份）。
 
+## MCP Servers
+
+MCP 和 Skills 一样默认统一配置：所有已安装 Agent 共用同一份 MCP；需要单独开关时展开 **按 Agent 配置**，非统一分配会保留 **自定义** 标记。MCP 没有上游版本来源，所以这里不提供 Update，只做添加、删除和按 Agent 开关。
+
+<p align="center">
+  <img src="docs/assets/readme/mcp.png" alt="Plexus MCP Servers" width="860" />
+</p>
+
 ## Skill Market
 
 **Skill Market** 按 GitHub 星标浏览、搜索和分页社区 Skills，一键安装到 personal store；安装会记录来源并同步到所有已启用 Agent。Plexus 只接受单技能仓库：`SKILL.md` 必须有合法 frontmatter 和非空 `name`，资源路径不能越界。
