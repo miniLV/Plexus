@@ -63,6 +63,38 @@
   <img src="docs/assets/readme/dashboard.png" alt="Plexus dashboard" width="860" />
 </p>
 
+## 新功能：一键更新 Skill，所有 Agent 直接生效
+
+从 Skill Market 安装的 Skill 现在可以集中更新：在 **技能（Skills）→ 市场更新（Market updates）** 面板查看上游更新和本地修改，点一次 **全部更新（Update all）**。Plexus 会先把旧版本快照到 **备份（Backups）**，替换 `~/.config/plexus/` 里的 canonical 副本，并自动同步到所有已启用且已安装的 Agent——Claude Code、Cursor、Codex、Gemini CLI、Qwen Code、Factory Droid、DeepSeek Harness 和 OpenCode，不需要再逐个打开每个工具的目录去更新。
+
+<p align="center">
+  <img src="docs/assets/readme/skill-updates.png" alt="Plexus Skills 页面：市场更新面板与全部更新按钮" width="860" />
+</p>
+
+图中展示了 5 个已安装 Agent 的示例；所有已启用且已安装的 Agent 都会在更新后自动同步。
+
+### 怎么用
+
+1. 打开 **技能（Skills）** 页面；桌面 App 可以直接从菜单栏 / 托盘的 **Skills** 进入，打开的是同一个页面。
+2. 在 **市场更新（Market updates）** 面板查看状态：**可更新** 的 Skill 可以直接更新；**本地已修改** 的 Skill 会先弹出确认，说明技能名以及上游是否也有更新。
+3. 点 **全部更新（Update all）**。如果会覆盖本地修改，Plexus 会列出受影响的 Skill 并要求确认；确认后更新所有可更新的 Skill。
+4. 更新会写入 Plexus 的 canonical store，并自动同步到所有已启用且已安装的 Agent。旧版本和涉及的原生文件都会保存在 **备份（Backups）** 页面，可随时恢复。
+
+点 **全部更新** 完成后，状态变为「已是最新」，更新结果会显示在面板中：
+
+<p align="center">
+  <img src="docs/assets/readme/skill-updates-result.png" alt="Plexus Skills 页面：全部更新后的结果" width="860" />
+</p>
+
+也可以直接从 CLI 检查并更新：
+
+```bash
+npx -y plexus-agent-config@latest skills check
+npx -y plexus-agent-config@latest skills update --all
+```
+
+本地修改保护、`--force` 的边界、备份与安全保证、未跟踪 Skill 的处理等细节见下文「[技能更新](#技能更新)」。桌面 App 安装包见 [Latest Release](https://github.com/miniLV/Plexus/releases/latest)。
+
 ---
 
 ## 为什么需要 Plexus？
@@ -93,7 +125,7 @@ Plexus 的目标很简单：给这些工具一个本地的 single source of trut
 | MCP Servers | 把团队层和个人层的 MCP 同步到每个 agent 的原生格式 |
 | Skills | 把 Markdown skill bundle 链接或复制到各 agent 的 skill 目录 |
 | Skill Market | 按 GitHub 星标排行浏览社区技能，一键安装到 personal store 并同步，同时记录来源以便后续更新 |
-| 技能更新 | 检查从 Skill Market 安装的技能是否有上游更新或本地修改；保护本地修改，备份后整体替换并同步 |
+| 技能更新 | 检查从 Skill Market 安装的技能是否有上游更新或本地修改；一键更新，保护本地修改、备份并同步到所有已启用的 Agent |
 | Mirror | 从一个 agent 选择有效配置，预览差异后同步到其他 agent |
 | Backups | 每次写入原生文件前自动 snapshot，并支持从 dashboard 恢复 |
 | Team Layer | 订阅一个 Git repo，分发团队认可的 MCP 和 skills |
@@ -343,7 +375,7 @@ Plexus 还包含一个 Electron 桌面 App：它是现有 dashboard 的外壳，
 | Windows | x64 | `Plexus-<version>-win-x64-setup.exe`（NSIS installer） |
 | Linux | x64 | `Plexus-<version>-linux-x86_64.AppImage`、`Plexus-<version>-linux-amd64.deb` |
 
-**产物可用性：** 只有包含桌面流水线的 tag 才有桌面产物。在桌面流水线合入之前发布的版本（包括 v0.0.19）不包含这些文件；请检查对应 GitHub Release 的 Assets，如果没有桌面安装包，请本地构建或使用包含桌面流水线的新版本。
+**产物可用性：** 从 v0.0.20 起，桌面流水线会把安装包附加到对应的 GitHub Release；更早的版本（包括 v0.0.19）不包含这些文件。安装前请确认对应 Release 的 Assets 中有适合你平台的安装包；如果没有，可以本地构建。
 
 安装方式：
 

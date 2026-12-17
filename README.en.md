@@ -58,6 +58,38 @@
   <img src="docs/assets/readme/dashboard-en.png" alt="Plexus dashboard" width="860" />
 </p>
 
+## New: one-click skill updates for every agent
+
+Skills installed from the Skill Market can now be updated in one place. Open **Skills → Market updates**, review upstream updates and local edits, and click **Update all**. Plexus snapshots the old version under **Backups**, replaces the canonical copy in `~/.config/plexus/`, and syncs every installed, enabled agent — Claude Code, Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, and OpenCode. No more editing each tool's directory one by one.
+
+<p align="center">
+  <img src="docs/assets/readme/skill-updates-en.png" alt="Plexus Skills page with Market updates and Update all" width="860" />
+</p>
+
+The screenshot shows 5 installed agents; every installed, enabled agent is synced after an update.
+
+### How it works
+
+1. Open **Skills** in the dashboard. The desktop app's menu-bar / tray **Skills** entry opens the same page.
+2. Check the **Market updates** panel. **Update available** skills can be updated directly; **Local modified** skills require a confirmation that names the skill and says whether upstream also moved.
+3. Click **Update all**. If local edits would be overwritten, Plexus lists the affected skills and asks for confirmation first; after you confirm, every eligible skill is updated.
+4. The update is written to the Plexus canonical store and synced to every installed, enabled agent. Previous versions and affected native files are saved in **Backups** and remain restorable.
+
+After **Update all**, the status changes to **Up to date** and the result appears in the panel:
+
+<p align="center">
+  <img src="docs/assets/readme/skill-updates-result-en.png" alt="Plexus Skills page after clicking Update all" width="860" />
+</p>
+
+You can also check and update from the CLI:
+
+```bash
+npx -y plexus-agent-config@latest skills check
+npx -y plexus-agent-config@latest skills update --all
+```
+
+Local-edit protection, `--force` boundaries, backups and safety guarantees, and untracked skills are covered under [Skill Updates](#skill-updates). Desktop installers are on the [Latest Release](https://github.com/miniLV/Plexus/releases/latest) page.
+
 ---
 
 ## Why Plexus?
@@ -91,7 +123,7 @@ Plexus treats `~/.config/plexus/` as the local canonical store, scans each agent
 | MCP Servers | Team + personal MCP servers synced into each agent's native format |
 | Skills | Markdown skill bundles linked or copied into each agent's skill directory |
 | Skill Market | Browse community skills ranked by GitHub stars, install them with one click, and record their source for later updates |
-| Skill Updates | Check Skill Market installs for upstream updates and local edits; protect local edits, back up, replace the bundle, and sync |
+| Skill Updates | Check Skill Market installs for upstream updates and local edits; one-click update, protect local edits, back up, and sync to every enabled agent |
 | Mirror | Copy effective config from one agent to other agents with a preview |
 | Backups | Snapshot native files before writes, then restore from the dashboard |
 | Team Layer | Subscribe to a Git repo for team-approved MCPs and skills |
@@ -381,7 +413,7 @@ The desktop app is not published to npm. Desktop artifacts are built by the rele
 | Windows | x64 | `Plexus-<version>-win-x64-setup.exe` (NSIS installer) |
 | Linux | x64 | `Plexus-<version>-linux-x86_64.AppImage`, `Plexus-<version>-linux-amd64.deb` |
 
-**Artifact availability:** only tags that include the desktop pipeline produce desktop artifacts. Releases published before the desktop pipeline landed (including v0.0.19) do not contain these files; check the Assets of the GitHub Release you are using, and build locally or use a release that includes the desktop pipeline if no installer is attached.
+**Artifact availability:** starting with v0.0.20, the desktop pipeline attaches installers to the matching GitHub Release; earlier releases (including v0.0.19) do not include them. Check the Assets of the release you are installing from, and build locally if no installer for your platform is attached.
 
 Install:
 
