@@ -142,7 +142,7 @@ The Tauri 2 shell uses the system WebView and starts or reuses the same local da
 | Windows | x64 `setup.exe` |
 | Linux | x64 `.AppImage` + `.deb` |
 
-The desktop app is not published to npm; download installers from the [Latest Release](https://github.com/miniLV/Plexus/releases/latest). Releases include desktop artifacts as of v0.0.20; the desktop app has used Tauri since v0.0.23, cutting the macOS arm64 zip from 144.4 MB (v0.0.22) to about 40.5 MB. Tauri signing credentials are not configured in this repository, so macOS builds are ad-hoc and Windows builds are unsigned and may trigger Gatekeeper / SmartScreen warnings. Build, prerequisites, per-platform sizes, and the manual smoke checklist are in [docs/desktop-release.md](./docs/desktop-release.md).
+The desktop app is not published to npm; download installers from the [Latest Release](https://github.com/miniLV/Plexus/releases/latest). Releases include desktop artifacts as of v0.0.20; the desktop app has used Tauri since v0.0.23, cutting the macOS arm64 zip from 144.4 MB (v0.0.22) to 39.8 MB. Tauri signing credentials are not configured in this repository, so macOS builds are ad-hoc and Windows builds are unsigned and may trigger Gatekeeper / SmartScreen warnings. Build, prerequisites, per-platform sizes, and the manual smoke checklist are in [docs/desktop-release.md](./docs/desktop-release.md).
 
 ## CLI
 

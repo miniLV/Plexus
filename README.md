@@ -142,7 +142,7 @@ Tauri 2 外壳使用系统 WebView，启动或复用同一个本地 dashboard se
 | Windows | x64 `setup.exe` |
 | Linux | x64 `.AppImage` + `.deb` |
 
-桌面 App 不通过 npm 发布，从 [Latest Release](https://github.com/miniLV/Plexus/releases/latest) 下载；v0.0.20 起 Release 附带桌面产物，v0.0.23 起桌面端使用 Tauri 构建，macOS arm64 zip 从 v0.0.22 的 144.4 MB 降到约 40.5 MB。当前没有配置 Tauri 签名凭据，macOS 为 ad-hoc、Windows 未签名，可能触发 Gatekeeper / SmartScreen 警告；构建、依赖、各平台体积对比与手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)。
+桌面 App 不通过 npm 发布，从 [Latest Release](https://github.com/miniLV/Plexus/releases/latest) 下载；v0.0.20 起 Release 附带桌面产物，v0.0.23 起桌面端使用 Tauri 构建，macOS arm64 zip 从 v0.0.22 的 144.4 MB 降到 39.8 MB。当前没有配置 Tauri 签名凭据，macOS 为 ad-hoc、Windows 未签名，可能触发 Gatekeeper / SmartScreen 警告；构建、依赖、各平台体积对比与手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)。
 
 ## CLI
 

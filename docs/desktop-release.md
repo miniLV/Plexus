@@ -285,6 +285,15 @@ testing only. Do not publish unsigned builds as if they were signed.
 `release-desktop.yml` and `release.yml` are reusable helpers and have no tag or
 dispatch triggers; `publish-npm.yml` keeps its filename.
 
+Operational note: hosted `macos-latest` runners can stay queued for long stretches.
+When that happens, the release can be re-dispatched (`workflow_dispatch` on
+`publish-npm.yml` with the existing tag) from a temporary branch that sets the
+release verify job and the `macos-arm64` matrix entry to `macos-15-intel` and
+installs the `aarch64-apple-darwin` Rust target so the arm64 app cross-builds on
+the Intel runner. v0.0.23 was produced this way; the resulting arm64/x64 zips
+were downloaded and verified (binary architectures, JIT entitlements, deep
+codesign). Delete the temporary branch after the release.
+
 CI (`.github/workflows/ci.yml`) adds a required `desktop` job on
 `ubuntu-24.04`: Rust stable + Tauri Linux deps, `npm run dist:desktop -- --linux --x64`,
 `cargo test` for the Rust shell, and a Linux artifact-set check. The `verify`
@@ -344,33 +353,42 @@ Run on a machine without a system Node on `PATH` where possible. Use a temporary
 
 ## Size Evidence
 
-Sizes are installer/archive sizes attached to GitHub Releases. The Electron
-baseline is v0.0.22; Tauri sizes are filled from the v0.0.23 build.
+Sizes are the actual v0.0.23 GitHub Release assets (decimal MB, `bytes / 1e6`),
+compared with the v0.0.22 Electron assets. The local macOS build measured
+40.5 MB for the arm64 zip; the release asset is 39.8 MB.
 
 | Artifact | Electron v0.0.22 | Tauri v0.0.23 | Change |
 |---|---|---|---|
-| macOS arm64 `.dmg` | 143.9 MB | TBD (CI runner) | TBD |
-| macOS arm64 `.zip` | 144.4 MB | 40.5 MB (local, measured) | -72% |
-| macOS x64 `.dmg` | 149.2 MB | TBD | TBD |
-| macOS x64 `.zip` | 149.8 MB | TBD | TBD |
-| Windows x64 `setup.exe` | 131.0 MB | TBD | TBD |
-| Linux x64 `.AppImage` | 155.9 MB | TBD | TBD |
-| Linux x64 `.deb` | 117.7 MB | TBD | TBD |
+| macOS arm64 `.dmg` | 143.9 MB | 38.5 MB | -73% |
+| macOS arm64 `.zip` | 144.4 MB | 39.8 MB | -72% |
+| macOS x64 `.dmg` | 149.2 MB | 39.9 MB | -73% |
+| macOS x64 `.zip` | 149.8 MB | 41.2 MB | -72% |
+| Windows x64 `setup.exe` | 131.0 MB | 23.9 MB | -82% |
+| Linux x64 `.AppImage` | 155.9 MB | 124.4 MB | -20% |
+| Linux x64 `.deb` | 117.7 MB | 45.3 MB | -62% |
 
 What changed in the runtime: Electron/Chromium and electron-builder were removed
 (Tauri uses the OS WebView); the Next.js runtime moved from a full CLI
 dependency closure (~160 MB) to `output: "standalone"` (staged runtime ~29 MB
-after pruning `sharp`/`@img`); Node 20.19.6 is bundled as a single ~84 MB arm64
-binary. The local macOS arm64 `Plexus.app` is ~117 MiB uncompressed (Tauri binary
-~3.4 MiB, Node ~84 MiB, runtime ~34 MiB on disk) and zips to 40.5 MB (38.7 MiB)
-with `ditto`.
-The remaining size is dominated by the Node binary and the Next server runtime,
-not the Tauri shell. DMG creation and the other three platforms are built on
-native GitHub runners (the local sandbox blocks `hdiutil`); fill their measured
-sizes after the v0.0.23 release artifacts upload.
+after pruning `sharp`/`@img`); Node 20.19.6 is bundled as a sidecar (84 MiB on
+macOS arm64; 93 MiB on Linux x64). The packaged macOS arm64 `Plexus.app` is
+~117 MiB uncompressed (Tauri binary ~3.4 MiB, Node ~84 MiB, runtime ~34 MiB on
+disk). The remaining size is dominated by the Node binary and the Next server
+runtime, not the Tauri shell.
 
-The `--dir` build produces `apps/desktop/release/Plexus.app`; a normal macOS
-build collects `Plexus-<version>-mac-arm64.dmg` + `.zip`.
+The Linux AppImage is larger than the deb because AppImage bundles the system
+WebKitGTK/GTK dependency closure plus the Node sidecar; the deb relies on the
+distro's WebKitGTK. Slimming the Linux Node sidecar (e.g. stripping debug info)
+and AppImage dependency trimming are possible follow-ups; the mac/Windows/deb
+artifacts already show the large Electron/Chromium reduction.
+
+Release assets for v0.0.23 were built by the four-platform matrix. On macOS the
+arm64 app was cross-built on an Intel runner with the `aarch64-apple-darwin`
+Rust target (both released zips were downloaded and verified: matching binary
+architectures, JIT entitlements, deep codesign); DMG creation needs `hdiutil`,
+so it cannot run in the local sandbox. The `--dir` build produces
+`apps/desktop/release/Plexus.app`; a normal macOS build collects
+`Plexus-<version>-mac-arm64.dmg` + `.zip`.
 
 ## History And Follow-Ups
 
@@ -381,5 +399,10 @@ build collects `Plexus-<version>-mac-arm64.dmg` + `.zip`.
   Vitest tests, the Linux CI build, and the manual checklist above; Playwright
   `_electron` smoke coverage was removed with Electron. A WebDriver/launch smoke
   for packaged Tauri apps across all four platforms is future work.
+- The v0.0.23 macOS artifacts were verified by downloading the release zip:
+  arm64/x64 executables and Node sidecars have the matching architectures,
+  arm64 carries the JIT entitlements, and codesign deep-strict verification
+  passes. All seven assets match `SHA256SUMS.txt`. Full installer UX/tray checks
+  on Windows and Linux remain manual.
 - No auto-update, launch-at-login, or separate compact menu-bar panel; these
   remain out of scope.
