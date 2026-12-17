@@ -116,11 +116,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # Preserve Rust toolchain/cache roots before moving HOME; rustup looks
+          # for its default toolchain under USERPROFILE and would otherwise lose
+          # stable in the isolated profile.
+          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
           $isolatedHome = Join-Path $env:RUNNER_TEMP 'plexus-home'
           New-Item -ItemType Directory -Force -Path $isolatedHome | Out-Null
+          "RUSTUP_HOME=$rustupHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "USERPROFILE=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "HOME=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Isolated Windows home: $isolatedHome"
+          Write-Host "Isolated Windows home: $isolatedHome (RUSTUP_HOME=$rustupHome, CARGO_HOME=$cargoHome)"
 
       - name: Build and package Tauri desktop app
         run: npm run dist:desktop -- ${{ matrix.args }}
