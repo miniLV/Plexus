@@ -42,10 +42,10 @@
 
 ## 一键更新 Skill
 
-从 Skill Market 安装的 Skill 会记录来源。打开 **Skills → Market updates**，查看上游更新和本地修改，点一次 **Update all**：Plexus 先快照旧版本，再替换 Plexus store 里的副本，并同步到所有已启用且已安装的 Agent。
+从 Skill Market 安装的 Skill 会记录来源。打开 **Skills → Market updates**，查看当前/最新版本和本地修改，点一次 **Update all**：Plexus 先快照旧版本，再替换 Plexus store 里的副本，并同步到所有已启用且已安装的 Agent。表格显示当前版本与最新版本，Agent 开关默认收在 **按 Agent 配置** 里。
 
 <p align="center">
-  <img src="docs/assets/readme/skill-updates.png" alt="Plexus Skills 页面：Market updates 与 Update all" width="860" />
+  <img src="docs/assets/readme/skill-updates.png" alt="Plexus Skills 页面：当前/最新版本、Update 与 Update all" width="860" />
 </p>
 
 1. 打开 **Skills**；桌面 App 也可从菜单栏 / 托盘的 **Skills** 进入。
@@ -83,7 +83,7 @@ Plexus 以 `~/.config/plexus/` 为本机 canonical store：`team/` 来自共享 
 | Rules | 一份基线同步到 `CLAUDE.md`、`AGENTS.md`、`GEMINI.md` 等原生指令文件 |
 | MCP Servers | 把 team / personal 的 MCP 同步到每个 Agent 的原生格式 |
 | Skills | 从 Skill Market 安装，并链接或复制到所有已启用 Agent |
-| Skill Updates | 检查上游更新和本地修改，一键更新，快照后同步 |
+| Skill Updates | 展示当前/最新版本，检查上游和本地修改，一键更新，快照后同步 |
 | Team Layer | 订阅 Git repo，分发团队 rules、MCP 和 skills |
 | Mirror | 从一个 Agent 预览并复制有效配置到其他 Agent |
 | Backups | 写入前自动快照，可在 dashboard 恢复 |

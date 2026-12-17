@@ -658,9 +658,16 @@ Skills page UI: `apps/web/components/skills-editor.tsx` merges
 view-model in `apps/web/lib/skill-updates.ts` (unit-tested in
 `apps/web/test/skill-updates.test.ts`). The panel checks updates on mount and
 on Refresh; per-row status is one of update available, local modified, up to
-date, untracked, check failed, or checking. Team/native effective rows and
-personal skills without recorded source (`no-source`) are untracked: they show
-why they cannot be updated and never offer an Update action. Update-available
+date, untracked, check failed, or checking. The table has Skill / Layer /
+Current / Latest / Action columns: Current shows the installed commit (plus a
+Local modified badge), Latest shows the upstream commit plus the status badge
+and any untracked/error hint, and Action holds Update/Update…/Reset… plus
+delete. Agent checkbox columns are collapsed behind the **Agent overrides**
+toggle by default; when collapsed, rows that are not enabled for every
+installed agent show a Custom marker (and the toggle shows the custom count).
+Team/native effective rows and personal skills without recorded source
+(`no-source`) are untracked: they show why they cannot be updated and never
+offer an Update action. Update-available
 rows send `{ id }`; locally modified rows open an explicit confirmation naming
 the skill (and whether upstream also moved) before sending `{ id, force: true }`.
 Update all is planned from the same view: it covers update-available and
@@ -926,8 +933,16 @@ Current behavior mirrors MCP, plus the market update workflow:
 - team rows are read-only in the UI
 - created skills generate `SKILL.md` frontmatter automatically
 - a "Market updates" panel checks `GET /api/skills/updates` on mount and via
-  Refresh; per-row badges show update available, local modified, up to date,
-  untracked, check failed, or checking, together with commit/range hints
+  Refresh
+- the table shows Current and Latest version columns (short commit SHAs) with
+  per-row status badges/hints: current carries Local modified; latest carries
+  Update available, Up to date, Untracked, or Check failed; the Action column
+  keeps Update/Update…/Reset… and the delete button on the far right
+- Claude/Cursor/Codex/etc. checkbox columns are collapsed behind the **Agent
+  overrides** toggle by default; expanded state is in-memory only. Collapsed
+  rows that are not enabled for every installed agent show a Custom marker,
+  and the toggle label includes the custom-row count to avoid hiding per-agent
+  deviations
 - update-available rows offer a one-click Update; locally modified rows offer
   Update…/Reset… and require an explicit confirmation dialog before sending
   `force: true`; untracked rows offer no update and explain why
@@ -940,7 +955,9 @@ Current behavior mirrors MCP, plus the market update workflow:
 - after any update the page refreshes effective rows and update checks; a
   native-to-personal promotion also re-checks statuses
 - English and Chinese copy is built into the component via `useLanguage()`
-- the add/delete/toggle flows and the Dashboard Sync CTA remain unchanged
+- the add/delete/toggle flows and the Dashboard Sync CTA remain unchanged;
+  `e2e/web/skills-update.spec.ts` covers the collapsed/expanded Agent overrides
+  behavior and persistence of custom per-agent config
 
 The pure merge/planning/result-parsing logic lives in
 `apps/web/lib/skill-updates.ts` and is covered by

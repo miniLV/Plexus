@@ -21,12 +21,14 @@ import { cn } from "@/lib/utils";
 import {
   ArrowDownToLine,
   CheckCircle2,
+  ChevronDown,
   CircleAlert,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -67,6 +69,15 @@ const COPY = {
     inPersonalStore: (count: number) => `${count} in personal store`,
     nativeOnly: (count: number) => `${count} native-only`,
     filterPlaceholder: "Filter skill…",
+    agentOverrides: (count: number) =>
+      count > 0 ? `Agent overrides (${count})` : "Agent overrides",
+    agentOverridesTitle:
+      "Skills use one shared config across all installed agents by default. Expand only for per-agent overrides.",
+    agentOverridesHint:
+      "Per-agent overrides are advanced. The default is one shared config for every installed agent; changes here apply only to the selected agent.",
+    customAgentsBadge: "Custom",
+    customAgentsTitle: (enabled: number, total: number) =>
+      `Enabled for ${enabled} of ${total} installed agent${total === 1 ? "" : "s"}. Expand Agent overrides to change.`,
     addSkill: "Add Skill",
     cancel: "Cancel",
     saveAndSync: "Save and sync",
@@ -85,13 +96,14 @@ const COPY = {
     notInstalled: (name: string) => `${name} not installed`,
     skillColumn: "Skill",
     layerColumn: "Layer",
-    updateColumn: "Update",
+    currentColumn: "Current",
+    latestColumn: "Latest",
     actionColumn: "Action",
     emptyStore: "No skills found in any agent or in your store.",
     emptyFilter: "No skills match your filter.",
     updatesTitle: "Market updates",
     updatesDescription:
-      "Update checks compare market-installed skills with their recorded GitHub source and local edits. Updating replaces the Plexus copy and syncs enabled agents; it never overwrites local changes without confirmation. The Dashboard Sync action still runs the full store → agents sync.",
+      "Checks market-installed skills against their recorded GitHub source and local edits. Updates replace the Plexus copy and sync enabled agents; local changes always require confirmation.",
     refreshStatus: "Refresh status",
     checkingShort: "Checking…",
     checkingUpdates: "Checking market sources for updates…",
@@ -120,11 +132,6 @@ const COPY = {
     statusUpToDate: "Up to date",
     statusUntracked: "Untracked",
     statusCheckFailed: "Check failed",
-    hintUpdateRange: (from: string, to: string) => `${from} → ${to}`,
-    hintUpdateNoFrom: (to: string) => `commit not recorded → ${to}`,
-    hintModifiedUpstream: "Local edits · upstream also changed",
-    hintModifiedLocalOnly: "Local edits · upstream unchanged",
-    hintUpToDate: (commit: string) => `At ${commit}`,
     hintUntrackedTeam: "Managed by the team repo — update it with the team.",
     hintUntrackedNative: "Native-only — no market source recorded.",
     hintUntrackedNoSource: "No market source — install it from the Skill Market to enable updates.",
@@ -168,11 +175,11 @@ const COPY = {
     feedbackSkippedModifiedLine: (label: string) => `${label} — skipped (local modifications)`,
     unknownError: "unknown error",
     legendNative:
-      "skills are still only in the agent's own folder. Toggling promotes them into your personal Plexus store.",
+      "skills are still only in the agent's own folder. Use Agent overrides to promote them into your personal Plexus store.",
     legendTeam: "skills are read-only here — propose changes via PR.",
     legendUpdates:
-      "Update checks cover market-installed skills in your personal store. Untracked skills have no recorded market source and stay read-only for updates. Updates never overwrite local modifications without confirmation and snapshot the previous bundle first.",
-    detailsFsSummary: "How does checking a box change the file system?",
+      "Updates cover market-installed skills in your personal store. Local edits always require confirmation, and the previous bundle is backed up first.",
+    detailsFsSummary: "How do agent overrides affect the file system?",
     detailsFsP1:
       "The skill folder is written into ~/.config/plexus/personal/skills/<id>/ (the canonical Plexus copy). Each enabled agent gets a symlink from its own skills directory to that folder, so all agents read the same SKILL.md.",
     detailsFsP2:
@@ -191,6 +198,13 @@ const COPY = {
     inPersonalStore: (count: number) => `个人 store 中 ${count} 个`,
     nativeOnly: (count: number) => `仅原生 ${count} 个`,
     filterPlaceholder: "筛选技能…",
+    agentOverrides: (count: number) => (count > 0 ? `按 Agent 配置（${count}）` : "按 Agent 配置"),
+    agentOverridesTitle: "默认所有已安装 Agent 共用同一份配置；仅在需要单独开关时展开。",
+    agentOverridesHint:
+      "按 Agent 配置属于高级操作。默认所有已安装 Agent 共用同一份配置；这里的改动只影响对应 Agent。",
+    customAgentsBadge: "自定义",
+    customAgentsTitle: (enabled: number, total: number) =>
+      `已对 ${total} 个已安装 Agent 中的 ${enabled} 个启用。展开「按 Agent 配置」可修改。`,
     addSkill: "添加技能",
     cancel: "取消",
     saveAndSync: "保存并同步",
@@ -209,13 +223,14 @@ const COPY = {
     notInstalled: (name: string) => `${name} 尚未安装`,
     skillColumn: "技能",
     layerColumn: "层级",
-    updateColumn: "更新",
+    currentColumn: "当前版本",
+    latestColumn: "最新版本",
     actionColumn: "操作",
     emptyStore: "任何 Agent 和 Plexus store 里都没有找到技能。",
     emptyFilter: "没有匹配筛选条件的技能。",
     updatesTitle: "市场更新",
     updatesDescription:
-      "更新检查会对比从市场安装的技能与其记录的 GitHub 来源以及本地改动。更新会替换 Plexus 里的副本并同步已启用的 Agent；未经确认不会覆盖本地修改。仪表盘上的同步动作仍然负责完整的 store → agents 同步。",
+      "对比从市场安装的技能与其 GitHub 来源和本地修改。更新会替换 Plexus 里的副本并同步已启用的 Agent；本地修改需要确认后才会覆盖。",
     refreshStatus: "刷新状态",
     checkingShort: "检查中…",
     checkingUpdates: "正在检查市场上游更新…",
@@ -243,11 +258,6 @@ const COPY = {
     statusUpToDate: "已是最新",
     statusUntracked: "未跟踪",
     statusCheckFailed: "检查失败",
-    hintUpdateRange: (from: string, to: string) => `${from} → ${to}`,
-    hintUpdateNoFrom: (to: string) => `未记录 commit → ${to}`,
-    hintModifiedUpstream: "有本地修改 · 上游也有更新",
-    hintModifiedLocalOnly: "有本地修改 · 上游未变化",
-    hintUpToDate: (commit: string) => `当前 ${commit}`,
     hintUntrackedTeam: "由 Team 仓库管理——请通过团队仓库更新。",
     hintUntrackedNative: "仅原生存在——没有市场来源记录。",
     hintUntrackedNoSource: "没有市场来源——从技能市场安装后才能更新。",
@@ -289,11 +299,12 @@ const COPY = {
       `${label} — 已写入 store，但同步 Agent 失败：${error}`,
     feedbackSkippedModifiedLine: (label: string) => `${label} — 因本地修改跳过`,
     unknownError: "未知错误",
-    legendNative: "技能目前只存在于 Agent 自己的目录；勾选后会提升到你的 Plexus 个人 store。",
+    legendNative:
+      "技能目前只存在于 Agent 自己的目录；展开「按 Agent 配置」勾选后会提升到你的 Plexus 个人 store。",
     legendTeam: "技能在这里只读——请通过 PR 提交修改。",
     legendUpdates:
-      "更新检查覆盖个人 store 中从市场安装的技能。未跟踪的技能没有记录市场来源，因此不支持更新。更新在覆盖本地修改前一定需要确认，并会先为旧 bundle 做快照。",
-    detailsFsSummary: "勾选复选框会怎样改动文件系统？",
+      "更新只覆盖个人 store 中从市场安装的技能；覆盖本地修改前一定需要确认，并会先为旧 bundle 做快照。",
+    detailsFsSummary: "按 Agent 配置会怎样改动文件系统？",
     detailsFsP1:
       "技能目录会写入 ~/.config/plexus/personal/skills/<id>/（Plexus 的规范副本）。每个启用的 Agent 会从自己的 skills 目录软链接到该目录，因此所有 Agent 读取同一份 SKILL.md。",
     detailsFsP2:
@@ -333,109 +344,130 @@ function formatCheckedAt(iso: string | undefined, locale: Locale): string {
   });
 }
 
-function updateHint(
+function VersionValue({ commit }: { commit?: string }) {
+  if (!commit) return <span className="text-plexus-text-3">—</span>;
+  return (
+    <code className="font-mono text-xs text-plexus-text-2" title={commit}>
+      {shortCommit(commit)}
+    </code>
+  );
+}
+
+function CurrentVersionCell({ view, copy }: { view?: SkillUpdateRowView; copy: Copy }) {
+  return (
+    <td className="px-4 py-3 align-top">
+      <div className="flex min-w-[84px] flex-col items-start gap-1">
+        <VersionValue commit={view?.installedCommit} />
+        {view?.localModified && (
+          <Badge variant="danger" className="gap-1 whitespace-nowrap">
+            <Pencil className="h-3 w-3" strokeWidth={1.7} />
+            {copy.statusModified}
+          </Badge>
+        )}
+      </div>
+    </td>
+  );
+}
+
+function latestCommit(view: SkillUpdateRowView | undefined): string | undefined {
+  if (!view) return undefined;
+  if (view.status === "loading" || view.status === "untracked" || view.status === "check-failed") {
+    return undefined;
+  }
+  return view.upstreamCommit ?? view.installedCommit;
+}
+
+function latestStatusBadge(view: SkillUpdateRowView, copy: Copy) {
+  if (view.status === "loading") {
+    return (
+      <Badge variant="outline" className="gap-1">
+        <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
+        {copy.statusChecking}
+      </Badge>
+    );
+  }
+  if (view.status === "untracked") {
+    return <Badge variant="native">{copy.statusUntracked}</Badge>;
+  }
+  if (view.status === "check-failed") {
+    return (
+      <Badge variant="danger" className="gap-1 whitespace-nowrap">
+        <CircleAlert className="h-3 w-3" strokeWidth={1.7} />
+        {copy.statusCheckFailed}
+      </Badge>
+    );
+  }
+  if (view.status === "up-to-date") {
+    return (
+      <Badge variant="synced" className="gap-1 whitespace-nowrap">
+        <CheckCircle2 className="h-3 w-3" strokeWidth={1.7} />
+        {copy.statusUpToDate}
+      </Badge>
+    );
+  }
+  if (view.updateAvailable || view.status === "update-available") {
+    return (
+      <Badge variant="divergent" className="gap-1 whitespace-nowrap">
+        <ArrowDownToLine className="h-3 w-3" strokeWidth={1.7} />
+        {copy.statusUpdateAvailable}
+      </Badge>
+    );
+  }
+  return null;
+}
+
+function latestVersionHint(
   view: SkillUpdateRowView,
   copy: Copy,
-): { text: string; tone: "muted" | "warn" | "err"; title: string } | null {
-  switch (view.status) {
-    case "update-available": {
-      if (!view.upstreamCommit) return null;
-      const to = shortCommit(view.upstreamCommit);
-      const from = shortCommit(view.installedCommit);
-      const text = from ? copy.hintUpdateRange(from, to) : copy.hintUpdateNoFrom(to);
-      return { text, tone: "muted", title: text };
-    }
-    case "modified": {
-      const text = view.updateAvailable ? copy.hintModifiedUpstream : copy.hintModifiedLocalOnly;
-      return { text, tone: "warn", title: text };
-    }
-    case "up-to-date": {
-      const commit = shortCommit(view.installedCommit ?? view.upstreamCommit);
-      if (!commit) return null;
-      const text = copy.hintUpToDate(commit);
-      return { text, tone: "muted", title: text };
-    }
-    case "untracked": {
-      const text =
-        view.untrackedReason === "team"
-          ? copy.hintUntrackedTeam
-          : view.untrackedReason === "native"
-            ? copy.hintUntrackedNative
-            : copy.hintUntrackedNoSource;
-      return { text, tone: "muted", title: text };
-    }
-    case "check-failed": {
-      const text = view.error ?? copy.hintCheckFailed;
-      return { text, tone: "err", title: view.error ?? text };
-    }
-    default:
-      return null;
+): { text: string; tone: "muted" | "err"; title: string } | null {
+  if (view.status === "untracked") {
+    const text =
+      view.untrackedReason === "team"
+        ? copy.hintUntrackedTeam
+        : view.untrackedReason === "native"
+          ? copy.hintUntrackedNative
+          : copy.hintUntrackedNoSource;
+    return { text, tone: "muted", title: text };
   }
+  if (view.status === "check-failed") {
+    const text = view.error ?? copy.hintCheckFailed;
+    return { text, tone: "err", title: view.error ?? text };
+  }
+  return null;
 }
 
-function statusBadge(view: SkillUpdateRowView, copy: Copy) {
-  switch (view.status) {
-    case "loading":
-      return (
-        <Badge variant="outline" className="gap-1">
-          <Loader2 className="h-3 w-3 animate-spin" strokeWidth={1.5} />
-          {copy.statusChecking}
-        </Badge>
-      );
-    case "update-available":
-      return (
-        <Badge variant="divergent" className="gap-1">
-          <ArrowDownToLine className="h-3 w-3" strokeWidth={1.7} />
-          {copy.statusUpdateAvailable}
-        </Badge>
-      );
-    case "modified":
-      return (
-        <Badge variant="danger" className="gap-1">
-          <Pencil className="h-3 w-3" strokeWidth={1.7} />
-          {copy.statusModified}
-        </Badge>
-      );
-    case "up-to-date":
-      return (
-        <Badge variant="synced" className="gap-1">
-          <CheckCircle2 className="h-3 w-3" strokeWidth={1.7} />
-          {copy.statusUpToDate}
-        </Badge>
-      );
-    case "check-failed":
-      return (
-        <Badge variant="danger" className="gap-1">
-          <CircleAlert className="h-3 w-3" strokeWidth={1.7} />
-          {copy.statusCheckFailed}
-        </Badge>
-      );
-    default:
-      return <Badge variant="native">{copy.statusUntracked}</Badge>;
+function LatestVersionCell({ view, copy }: { view?: SkillUpdateRowView; copy: Copy }) {
+  if (!view) {
+    return (
+      <td className="px-4 py-3 align-top">
+        <div className="flex min-w-[100px] flex-col items-start gap-1">
+          <VersionValue />
+          <Badge variant="native">{copy.statusUntracked}</Badge>
+        </div>
+      </td>
+    );
   }
-}
-
-function UpdateStatusCell({ view, copy }: { view: SkillUpdateRowView; copy: Copy }) {
-  const hint = updateHint(view, copy);
+  const hint = latestVersionHint(view, copy);
   return (
-    <div className="flex max-w-[240px] flex-col items-start gap-1">
-      {statusBadge(view, copy)}
-      {hint && (
-        <span
-          className={cn(
-            "text-[11px] leading-snug",
-            hint.tone === "err"
-              ? "line-clamp-2 break-words text-plexus-err"
-              : hint.tone === "warn"
-                ? "text-plexus-warn"
+    <td className="px-4 py-3 align-top">
+      <div className="flex min-w-[100px] max-w-[260px] flex-col items-start gap-1">
+        <VersionValue commit={latestCommit(view)} />
+        {latestStatusBadge(view, copy)}
+        {hint && (
+          <span
+            className={cn(
+              "text-[11px] leading-snug",
+              hint.tone === "err"
+                ? "line-clamp-2 break-words text-plexus-err"
                 : "text-plexus-text-3",
-          )}
-          title={hint.title}
-        >
-          {hint.text}
-        </span>
-      )}
-    </div>
+            )}
+            title={hint.title}
+          >
+            {hint.text}
+          </span>
+        )}
+      </div>
+    </td>
   );
 }
 
@@ -539,6 +571,7 @@ export function SkillsEditor({
   });
   const [msg, setMsg] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [showAgentOverrides, setShowAgentOverrides] = useState(false);
   const [updateLookup, setUpdateLookup] = useState<SkillUpdateLookup>({ state: "loading" });
   const [updating, setUpdating] = useState<string | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState<UpdateFeedback | null>(null);
@@ -586,6 +619,10 @@ export function SkillsEditor({
 
   const view = useMemo(() => buildSkillUpdateView(rows, updateLookup), [rows, updateLookup]);
   const updateAllPlan = useMemo(() => planUpdateAll(view.summary), [view.summary]);
+  const customAgentCount = useMemo(
+    () => rows.filter((row) => agents.some((agent) => !row.effectiveAgents.includes(agent))).length,
+    [rows, agents],
+  );
 
   let updateAllTitle = copy.updateAllTitle;
   if (updating === "__all__") updateAllTitle = copy.updatingAll;
@@ -779,13 +816,13 @@ export function SkillsEditor({
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs tracking-[0.02em] text-plexus-text-3">
           {copy.uniqueSkills(rows.length)} ·{" "}
           {copy.inPersonalStore(rows.filter((r) => r.authority === "personal").length)} ·{" "}
           {copy.nativeOnly(rows.filter((r) => r.authority === "native").length)}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search
               className="-translate-y-1/2 absolute top-1/2 left-2.5 h-3.5 w-3.5 text-plexus-text-mute"
@@ -799,6 +836,27 @@ export function SkillsEditor({
             />
           </div>
           {msg && <span className="text-xs text-plexus-err">{msg}</span>}
+          <Button
+            variant={showAgentOverrides ? "secondary" : "ghost"}
+            size="sm"
+            className={cn(
+              "border border-plexus-border",
+              customAgentCount > 0 &&
+                !showAgentOverrides &&
+                "border-plexus-warn/45 text-plexus-warn hover:border-plexus-warn/70 hover:bg-plexus-warn/10",
+            )}
+            onClick={() => setShowAgentOverrides((open) => !open)}
+            aria-expanded={showAgentOverrides}
+            aria-controls="skills-table"
+            title={copy.agentOverridesTitle}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.5} />
+            {copy.agentOverrides(customAgentCount)}
+            <ChevronDown
+              className={cn("h-3.5 w-3.5 transition-transform", showAgentOverrides && "rotate-180")}
+              strokeWidth={1.5}
+            />
+          </Button>
           <Button
             variant={adding ? "ghost" : "secondary"}
             size="sm"
@@ -978,22 +1036,34 @@ export function SkillsEditor({
         </Card>
       )}
 
+      {showAgentOverrides && (
+        <p className="text-xs leading-relaxed text-plexus-text-3">{copy.agentOverridesHint}</p>
+      )}
+
       <Card className="overflow-x-auto">
-        <table className="w-full min-w-[1040px] border-collapse text-sm">
+        <table
+          id="skills-table"
+          className={cn(
+            "w-full border-collapse text-sm",
+            showAgentOverrides ? "min-w-[1040px]" : "min-w-[820px]",
+          )}
+        >
           <thead>
             <tr className="border-b border-plexus-border text-left text-[11px] uppercase tracking-[0.10em] text-plexus-text-3">
               <th className="px-4 py-3 font-medium">{copy.skillColumn}</th>
               <th className="px-4 py-3 font-medium">{copy.layerColumn}</th>
-              <th className="px-4 py-3 font-medium">{copy.updateColumn}</th>
-              {agents.map((a) => (
-                <th
-                  key={a}
-                  className="px-2 py-3 text-center font-medium"
-                  title={displayNames[a] ?? a}
-                >
-                  {AGENT_LABELS[a] ?? displayNames[a] ?? a}
-                </th>
-              ))}
+              <th className="whitespace-nowrap px-4 py-3 font-medium">{copy.currentColumn}</th>
+              <th className="whitespace-nowrap px-4 py-3 font-medium">{copy.latestColumn}</th>
+              {showAgentOverrides &&
+                agents.map((a) => (
+                  <th
+                    key={a}
+                    className="whitespace-nowrap px-1.5 py-3 text-center text-[10px] font-medium tracking-normal normal-case"
+                    title={displayNames[a] ?? a}
+                  >
+                    {AGENT_LABELS[a] ?? displayNames[a] ?? a}
+                  </th>
+                ))}
               <th className="sticky right-0 z-10 bg-plexus-surface px-3 py-3 text-center font-medium shadow-[-10px_0_14px_-14px_rgb(0_0_0/0.45)]">
                 {copy.actionColumn}
               </th>
@@ -1003,7 +1073,7 @@ export function SkillsEditor({
             {visible.length === 0 && (
               <tr>
                 <td
-                  colSpan={4 + agents.length}
+                  colSpan={showAgentOverrides ? 5 + agents.length : 5}
                   className="px-4 py-10 text-center text-sm text-plexus-text-3"
                 >
                   {rows.length === 0 ? copy.emptyStore : copy.emptyFilter}
@@ -1014,6 +1084,11 @@ export function SkillsEditor({
               const showFolderId = r.name !== r.id;
               const rowView = view.byId[r.id];
               const resetOnly = Boolean(rowView?.requiresConfirmation && !rowView.updateAvailable);
+              const customAgents =
+                agents.length > 0 && agents.some((agent) => !r.effectiveAgents.includes(agent));
+              const enabledAgentCount = agents.filter((agent) =>
+                r.effectiveAgents.includes(agent),
+              ).length;
               return (
                 <tr
                   key={r.id}
@@ -1036,33 +1111,39 @@ export function SkillsEditor({
                       </code>
                     )}
                   </td>
-                  <td className="px-4 py-3">
-                    <Badge variant={authorityVariant(r.authority)}>{r.authority}</Badge>
+                  <td className="px-4 py-3 align-top">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={authorityVariant(r.authority)}>{r.authority}</Badge>
+                      {!showAgentOverrides && customAgents && (
+                        <Badge
+                          variant="outline"
+                          title={copy.customAgentsTitle(enabledAgentCount, agents.length)}
+                        >
+                          {copy.customAgentsBadge}
+                        </Badge>
+                      )}
+                    </div>
                   </td>
-                  <td className="px-4 py-3">
-                    {rowView ? (
-                      <UpdateStatusCell view={rowView} copy={copy} />
-                    ) : (
-                      <Badge variant="native">{copy.statusUntracked}</Badge>
-                    )}
-                  </td>
-                  {agents.map((a) => {
-                    const has = r.effectiveAgents.includes(a);
-                    const isBusy = busy === `${r.id}:${a}`;
-                    const disabled = r.authority === "team" || !installed[a];
-                    return (
-                      <td key={a} className="px-2 py-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={has}
-                          disabled={disabled || isBusy || updatesBusy}
-                          onChange={(e) => toggle(r, a, e.target.checked)}
-                          className="h-4 w-4 cursor-pointer accent-plexus-accent disabled:cursor-not-allowed disabled:opacity-40"
-                          title={!installed[a] ? copy.notInstalled(displayNames[a] ?? a) : ""}
-                        />
-                      </td>
-                    );
-                  })}
+                  <CurrentVersionCell view={rowView} copy={copy} />
+                  <LatestVersionCell view={rowView} copy={copy} />
+                  {showAgentOverrides &&
+                    agents.map((a) => {
+                      const has = r.effectiveAgents.includes(a);
+                      const isBusy = busy === `${r.id}:${a}`;
+                      const disabled = r.authority === "team" || !installed[a];
+                      return (
+                        <td key={a} className="px-1.5 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={has}
+                            disabled={disabled || isBusy || updatesBusy}
+                            onChange={(e) => toggle(r, a, e.target.checked)}
+                            className="h-4 w-4 cursor-pointer accent-plexus-accent disabled:cursor-not-allowed disabled:opacity-40"
+                            title={!installed[a] ? copy.notInstalled(displayNames[a] ?? a) : ""}
+                          />
+                        </td>
+                      );
+                    })}
                   <td className="sticky right-0 z-10 bg-plexus-surface px-3 py-3 text-center shadow-[-10px_0_14px_-14px_rgb(0_0_0/0.45)] group-hover:bg-plexus-surface-2">
                     <div className="flex items-center justify-center gap-1.5">
                       {rowView?.canUpdate && (

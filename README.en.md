@@ -42,10 +42,10 @@
 
 ## One-click skill updates
 
-Skills installed from the Skill Market record their source. Open **Skills → Market updates** to see upstream changes and local edits, then click **Update all**: Plexus snapshots the old version, replaces the copy in the Plexus store, and syncs it to every installed, enabled agent.
+Skills installed from the Skill Market record their source. Open **Skills → Market updates** to see current/latest versions and local edits, then click **Update all**: Plexus snapshots the old version, replaces the copy in the Plexus store, and syncs it to every installed, enabled agent. The table shows current and latest versions; per-agent switches are collapsed under **Agent overrides** by default.
 
 <p align="center">
-  <img src="docs/assets/readme/skill-updates-en.png" alt="Plexus Skills page with Market updates and Update all" width="860" />
+  <img src="docs/assets/readme/skill-updates-en.png" alt="Plexus Skills page with current/latest versions, Update and Update all" width="860" />
 </p>
 
 1. Open **Skills**. The desktop app's menu-bar / tray **Skills** entry opens the same page.
@@ -83,7 +83,7 @@ Plexus uses `~/.config/plexus/` as its canonical store: `team/` comes from a sha
 | Rules | One baseline synced to native instruction files such as `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md` |
 | MCP Servers | Sync team / personal MCP into each agent's native format |
 | Skills | Install from Skill Market and link or copy to every enabled agent |
-| Skill Updates | Check upstream changes and local edits, update in one click, snapshot then sync |
+| Skill Updates | Show current/latest versions, check upstream changes and local edits, update in one click, snapshot then sync |
 | Team Layer | Subscribe to a Git repo for shared rules, MCP, and skills |
 | Mirror | Preview and copy effective config from one agent to others |
 | Backups | Auto-snapshot before writes; restore from the dashboard |

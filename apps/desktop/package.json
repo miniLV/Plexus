@@ -1,6 +1,6 @@
 {
   "name": "plexus-agent-config-desktop",
-  "version": "0.0.20",
+  "version": "0.0.21",
   "private": true,
   "description": "Electron desktop shell for the Plexus local dashboard.",
   "type": "module",
@@ -27,7 +27,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "plexus-agent-config": "0.0.20"
+    "plexus-agent-config": "0.0.21"
   },
   "devDependencies": {
     "@types/node": "^20.12.7",

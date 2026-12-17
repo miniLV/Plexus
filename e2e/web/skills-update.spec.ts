@@ -66,15 +66,32 @@ test.describe("Skills update flow (browser)", () => {
     const current = skillRow(page, "Current Skill");
     const manual = skillRow(page, "Manual Skill");
 
+    // Per-agent checkboxes are hidden behind the Agent overrides toggle.
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "Codex", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "Current", exact: true })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Latest", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Agent overrides/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+
     await expect(fresh.getByText("Update available", { exact: true })).toBeVisible();
     await expect(edited.getByText("Local modified", { exact: true })).toBeVisible();
+    await expect(edited.getByText("Update available", { exact: true })).toBeVisible();
     await expect(current.getByText("Up to date", { exact: true })).toBeVisible();
     await expect(manual.getByText("Untracked", { exact: true })).toBeVisible();
 
-    await expect(fresh.getByText("1111111 → 2222222", { exact: true })).toBeVisible();
-    await expect(
-      edited.getByText("Local edits · upstream also changed", { exact: true }),
-    ).toBeVisible();
+    // Current and latest versions are separate columns; status sits beneath the version.
+    await expect(fresh.getByRole("cell").nth(2)).toContainText("1111111");
+    await expect(fresh.getByRole("cell").nth(3)).toContainText("2222222");
+    await expect(edited.getByRole("cell").nth(2)).toContainText("1111111");
+    await expect(edited.getByRole("cell").nth(2)).toContainText("Local modified");
+    await expect(edited.getByRole("cell").nth(3)).toContainText("2222222");
+    await expect(current.getByRole("cell").nth(2)).toContainText("1111111");
+    await expect(current.getByRole("cell").nth(3)).toContainText("1111111");
+    await expect(manual.getByRole("cell").nth(2)).toContainText("—");
+    await expect(manual.getByRole("cell").nth(3)).toContainText("—");
     await expect(manual).toContainText("No market source");
 
     await expect(page.getByText("1 update available", { exact: true })).toBeVisible();
@@ -94,6 +111,51 @@ test.describe("Skills update flow (browser)", () => {
 
     // The flow is fully local: nothing reaches GitHub or any external host.
     expect(externalRequests).toEqual([]);
+  });
+
+  test("keeps agent overrides collapsed until expanded, then remembers custom config", async ({
+    page,
+  }) => {
+    const checks = await harness!.seed([CURRENT, FRESH]);
+    await installUpdatesMock(page, { checks });
+    await openSkillsPage(page, harness!.baseUrl);
+
+    const toggle = page.getByRole("button", { name: /Agent overrides/ });
+    const currentRow = skillRow(page, "Current Skill");
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(currentRow.locator('input[type="checkbox"]')).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await toggle.click();
+
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Codex", exact: true })).toBeVisible();
+    await expect(
+      page.getByText("Per-agent overrides are advanced.", { exact: false }),
+    ).toBeVisible();
+    const claude = currentRow.locator('input[type="checkbox"]').first();
+    await expect(claude).toBeChecked();
+
+    // The checkbox is controlled and only updates after the toggle API reloads
+    // the row, so click and wait rather than using Playwright's synchronous uncheck.
+    await claude.click();
+    await expect(currentRow.locator('input[type="checkbox"]').first()).not.toBeChecked();
+    await expect(page.getByRole("button", { name: /Agent overrides \(1\)/ })).toBeVisible();
+
+    await toggle.click();
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(currentRow.getByText("Custom", { exact: true })).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Skills", exact: true })).toBeVisible();
+    await expect(page.getByText("Checking market sources for updates…")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Agent overrides \(1\)/ })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Claude", exact: true })).toHaveCount(0);
+    await expect(
+      skillRow(page, "Current Skill").getByText("Custom", { exact: true }),
+    ).toBeVisible();
   });
 
   test("updates a clean skill without confirmation and refreshes its status", async ({ page }) => {

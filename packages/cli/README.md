@@ -1,7 +1,7 @@
 # Plexus Agent Config
 
 Local dashboard for syncing rules, MCP servers, and skills across Claude Code,
-Cursor, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, and OpenCode.
+Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, and OpenCode.
 
 ## Quick start
 
@@ -16,11 +16,13 @@ Then open `http://localhost:7777`.
 ## One-click skill updates
 
 Skills installed from the Skill Market can be updated in one place. Open
-**Skills → Market updates**, review upstream changes and local edits, and click
-**Update all**. Plexus snapshots the old version to Backups, replaces the
-canonical copy in `~/.config/plexus/`, and syncs every installed, enabled agent.
+**Skills → Market updates** to see current and latest versions plus local edits,
+then click **Update** or **Update all**. Agent switches are collapsed under
+**Agent overrides** by default. Plexus snapshots the old version to Backups,
+replaces the canonical copy in `~/.config/plexus/`, and syncs every installed,
+enabled agent.
 
-![Plexus Skills page with Market updates and Update all](https://raw.githubusercontent.com/miniLV/Plexus/v0.0.20/docs/assets/readme/skill-updates-en.png)
+![Plexus Skills page with current and latest versions, Update and Update all](https://raw.githubusercontent.com/miniLV/Plexus/v0.0.21/docs/assets/readme/skill-updates-en.png)
 
 Or from the CLI:
 
@@ -30,7 +32,7 @@ plexus skills update --all
 ```
 
 Local edits are protected unless you confirm them (or pass `--force`). See the
-[Skill Updates section](https://github.com/miniLV/Plexus#skill-updates) for the
+[Skill Updates section](https://github.com/miniLV/Plexus/blob/master/README.en.md#one-click-skill-updates) for the
 full flow. The desktop app (macOS menu bar / Windows and Linux tray) opens the
 same dashboard and store; installers are on the
 [latest GitHub release](https://github.com/miniLV/Plexus/releases/latest).
