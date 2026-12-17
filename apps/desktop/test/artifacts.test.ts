@@ -380,8 +380,8 @@ describe("collectReleaseArtifacts", () => {
     expect(error).toBeInstanceOf(TauriArtifactError);
     const message = (error as Error).message;
     expect(message).toContain("did not produce the expected mac-zip artifact");
-    expect(message).toContain("bundle/macos/Plexus.app");
-    expect(message).toContain("bundle/macos");
+    expect(message).toContain(path.join("bundle", "macos", "Plexus.app"));
+    expect(message).toContain(path.join("bundle", "macos"));
   });
 
   it("fails when the Tauri build output directory is missing", () => {
