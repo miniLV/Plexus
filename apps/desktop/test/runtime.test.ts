@@ -108,7 +108,7 @@ describe("resolveCliEntry", () => {
           throw new Error("should not resolve package when override is set");
         },
       }),
-    ).toBe("/opt/plexus/bin.js");
+    ).toBe(path.resolve("/opt/plexus/bin.js"));
   });
 
   it("resolves the workspace plexus-agent-config package entry by default", () => {
@@ -157,7 +157,7 @@ describe("resolveCliEntry in packaged builds", () => {
         resourcesPath,
         exists: () => false,
       }),
-    ).toBe("/opt/plexus/bin.js");
+    ).toBe(path.resolve("/opt/plexus/bin.js"));
   });
 
   it("throws an actionable error when the bundled CLI is missing", () => {
