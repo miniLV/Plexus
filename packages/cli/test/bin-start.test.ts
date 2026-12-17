@@ -14,6 +14,10 @@ const { spawnMock, coreMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   coreMock: {
     ALL_AGENTS: [],
+    applySkillUpdate: vi.fn(),
+    applySkillUpdates: vi.fn(),
+    checkSkillUpdate: vi.fn(),
+    checkSkillUpdates: vi.fn(),
     detectAgents: vi.fn(() => []),
     ensureStoreScaffolding: vi.fn(async () => undefined),
     joinTeam: vi.fn(),

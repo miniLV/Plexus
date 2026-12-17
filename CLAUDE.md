@@ -34,6 +34,7 @@ workspace `package.json` files must stay on the same version:
 
 - `package.json`
 - `apps/web/package.json`
+- `apps/desktop/package.json`
 - `packages/core/package.json`
 - `packages/cli/package.json`
 
@@ -76,11 +77,31 @@ Plexus/
 ├── package-lock.json
 ├── tsconfig.base.json             # strict shared TS config
 ├── biome.json                     # formatter/linter config
-├── .nvmrc                         # Node 20
+├── .nvmrc                         # Node 20.19.6 (supported: ^20.19.0 || >=22.12.0)
+├── .gitattributes                 # LF working-tree checkout + binary asset rules
+├── .github/workflows/             # ci.yml + publish-npm.yml release orchestrator (+ reusable helpers)
 ├── README.md
 ├── CLAUDE.md                      # this file
 ├── AGENTS.md                      # agent-facing instructions if present
+├── playwright.config.ts           # Playwright projects: web (Chromium) + desktop (Electron)
 ├── apps/
+│   ├── desktop/                   # Electron shell; reuses the web dashboard + CLI server
+│   │   ├── src/
+│   │   │   ├── main.ts            # app lifecycle, window, tray, single-instance lock
+│   │   │   ├── server.ts          # reuse/start/stop the existing dashboard server
+│   │   │   ├── runtime.ts         # ports, launch mode, CLI entry, child env, packaged paths
+│   │   │   ├── packaging.ts       # signing plan + electron-builder config builder
+│   │   │   ├── staging.ts         # self-contained runtime staging (CLI + web + deps)
+│   │   │   ├── tray.ts            # tray routes + menu template
+│   │   │   ├── navigation.ts      # same-origin / external-link policy
+│   │   │   ├── assets.ts          # tray / app icon resolution
+│   │   │   └── loading-page.ts    # startup placeholder page
+│   │   ├── test/                  # vitest tests for the shell + packaging modules
+│   │   ├── assets/                # trayTemplate.png, tray.png, icon.png
+│   │   ├── build/                 # icon.icns, icon.ico, icons/*.png (electron-builder)
+│   │   ├── scripts/launch.mjs     # local Electron launcher (strips ELECTRON_RUN_AS_NODE)
+│   │   ├── scripts/package.mjs    # build + stage runtime + electron-builder wrapper
+│   │   └── package.json
 │   └── web/                       # Next.js App Router dashboard
 │       ├── app/
 │       │   ├── layout.tsx         # shell: sidebar, topbar, theme provider
@@ -99,6 +120,7 @@ Plexus/
 │       │   └── api/               # thin route handlers around plexus-agent-config-core
 │       │       ├── market/route.ts
 │       │       ├── market/install/route.ts
+│       │       ├── skills/updates/route.ts  # skill update check/apply
 │       │       └── rules/route.ts
 │       ├── components/
 │       │   ├── agent-icon.tsx     # local brand icons + AgentName helper
@@ -113,14 +135,18 @@ Plexus/
 │       │   ├── mirror-panel.tsx
 │       │   ├── rules-panel.tsx
 │       │   ├── settings-panel.tsx
-│       │   ├── skills-editor.tsx
+│       │   ├── skills-editor.tsx  # skills table + update statuses/actions
 │       │   ├── skills-market.tsx
 │       │   ├── sync-button.tsx
 │       │   ├── team-panel.tsx
 │       │   └── ui/
 │       ├── styles/tokens.css
 │       ├── lib/agent-metadata.ts  # shared display names / short labels
+│       ├── lib/skill-updates.ts   # pure update view-model for /skills
 │       ├── lib/version.ts
+│       ├── test/skill-updates.test.ts      # vitest unit tests for the view-model
+│       ├── test/skills-updates-route.test.ts  # vitest API-route status/validation tests
+│       ├── vitest.config.ts
 │       └── package.json
 ├── packages/
 │   ├── core/                      # all filesystem and sync logic; no React
@@ -135,20 +161,30 @@ Plexus/
 │   │   │   ├── spread/
 │   │   │   ├── backup/
 │   │   │   ├── team/
-│   │   │   ├── market/             # GitHub skills market: search + one-click install
+│   │   │   ├── market/             # GitHub skills market: search, install + provenance, update checks
 │   │   │   ├── debug/
 │   │   │   └── index.ts
 │   │   ├── test/                  # vitest safety tests
 │   │   └── package.json
 │   └── cli/
 │       ├── src/bin.ts             # `plexus` command
-│       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port parsing, next spawn
-│       ├── test/                  # vitest tests for the start bootstrap
+│       ├── src/start.ts           # dashboard bootstrap: web dir lookup, port/mode/host parsing, next spawn
+│       ├── test/                  # vitest tests for start bootstrap + skills commands
 │       └── package.json
+├── e2e/                           # Playwright browser + Electron smoke tests (not in `verify`)
+│   ├── package.json               # nested ESM marker for Playwright test files
+│   ├── support/                   # build guard, isolated HOME, port/process cleanup, Next/Electron harnesses
+│   ├── web/skills-update.spec.ts  # browser-level Skills update flow (mocked /api/skills/updates)
+│   └── desktop/electron-smoke.spec.ts  # Electron launch/routes/hide-to-tray/quit smoke
 ├── docs/refactor/                 # PRD, design, architecture, mockups
+├── docs/desktop-release.md        # desktop build/signing/release + smoke checklist
 ├── examples/team-config-template/
 └── scripts/
     ├── bump.mjs                   # synchronized patch bump
+    ├── version-files.mjs          # shared versioned manifests + internal pins
+    ├── release-assets.mjs         # artifact set + SHA256SUMS + release asset-name guards
+    ├── release-npm.mjs            # verified npm pack/publish gate
+    ├── verify-release.mjs         # GitHub Release timestamp guard
     ├── release-commit.mjs
     └── ship.mjs                   # verify + bump + commit + tag + push
 ```
@@ -159,7 +195,14 @@ Plexus/
 - Local imports in TS use `.js` extensions.
 - `apps/web` and `packages/cli` depend on `plexus-agent-config-core` with an exact version
   pin matching the monorepo version.
+- `apps/desktop` is a private Electron workspace. It depends on `plexus-agent-config`
+  (the CLI) with an exact version pin and reuses the existing dashboard server and
+  store/API surface; do not add a second store or duplicate sync/API logic there.
+  Packaged builds stage the built CLI + web assets under
+  `<resources>/plexus` (see section 7); `apps/desktop/.packaging/` and
+  `apps/desktop/release/` are gitignored build outputs.
 - `packages/core` must stay free of React, Next.js, DOM, or browser-only APIs.
+- `packages/cli` must stay independent of `apps/desktop`.
 - Prefer small, surgical changes. Do not refactor adjacent code unless the
   user asked or the change is required for the task.
 
@@ -264,8 +307,9 @@ Tests:
 Skills are directory-based and are treated as exclusive per skill ID.
 
 - Store format: `~/.config/plexus/<layer>/skills/<id>/SKILL.md` (agent-native
-  frontmatter only; per-skill `enabledAgents` lives in the sibling
-  `.plexus.json` sidecar so `SKILL.md` stays clean for strict agents like Codex)
+  frontmatter only; per-skill `enabledAgents` and optional market `source`
+  metadata live in the sibling `.plexus.json` sidecar so `SKILL.md` stays clean
+  for strict agents like Codex)
 - Claude Code target: `~/.claude/skills/<id>`
 - Cursor target: `~/.cursor/commands/<id>`
 - Codex target: `~/.codex/skills/<id>`
@@ -274,6 +318,38 @@ Skills are directory-based and are treated as exclusive per skill ID.
 - Factory Droid target: `~/.factory/skills/<id>`
 - DeepSeek Harness target: `~/.dsh/skills/<id>`
 - OpenCode target: `~/.config/opencode/skills/<id>`
+
+Market-installed skills record provenance in `.plexus.json`: `provider`
+(`github`), `repo` (`owner/repo`), `ref`, best-effort `commit`, the selected
+`SKILL.md` `path`, `installedAt`, and a deterministic `fingerprint` of the
+canonical bundle. The fingerprint hashes sorted relative file paths and bytes,
+excluding `.plexus.json` and `.DS_Store`. Sidecar rewrites (`writeSkill`,
+toggles, imports) preserve existing `source` unless new metadata is supplied;
+skills without `source` (pre-existing, manual, team-layer) load and sync
+normally. Helpers live in `packages/core/src/store/skills.ts`
+(`readSkillSidecar`, `writeSkillSidecar`, `writeSkillSourceMetadata`,
+`computeSkillBundleFingerprint`, `stageSkillBundle`, `commitStagedSkillBundle`).
+Upstream update checks and the safe apply flow live in
+`packages/core/src/market/update.ts` (see 4.9). The dashboard Skills page
+surfaces those checks and one-click updates (see 4.9 and 6).
+
+An update never overwrites local bundle edits unless `force` is passed for
+that skill. Apply resolves the recorded `source.path` (it does not rediscover
+the repo layout), downloads the resolved upstream commit, validates `SKILL.md`,
+swaps the whole canonical bundle (removing stale files) while preserving
+`enabledAgents`, writes the refreshed commit/fingerprint/installedAt to
+`.plexus.json`, snapshots the previous canonical bundle plus native agent files
+with `snapshotSkillUpdate()`, and fans out through `runSync()` — not
+`runShareAll()`.
+
+Install and update share one upstream `SKILL.md` parser/validator
+(`packages/core/src/market/skill-file.ts` `parseSkillFile`): both require YAML
+frontmatter with a non-empty `name`, so a skill installed from a repo can always
+be updated from the same layout. Both also validate tarball containment with
+`resolveContainedPath()` / `assertBundleContained()` in `market/source.ts`: the
+selected `SKILL.md` and every sibling resource symlink must resolve inside the
+extracted repository (a symlinked parent directory or escaping resource link is
+rejected before any read/copy or store write).
 
 Codex-native slash-command skills carry `disable-model-invocation: true` in
 their frontmatter. OpenCode has no such field, so the OpenCode adapter projects
@@ -374,8 +450,8 @@ Core functions in `packages/core/src/sync/index.ts`:
 
 1. Read `~/.config/plexus/config.yaml`.
 2. Detect installed agents.
-3. Snapshot native MCP files and existing native skill bundles with
-   `snapshotAgentConfigs()`.
+3. Snapshot native MCP files, existing native skill bundles, and OpenCode
+   command projections with `snapshotAgentConfigs()`.
 4. Run `cleanupLegacyResidue()`.
 5. Read team + personal MCPs and skills.
 6. Merge team + personal.
@@ -394,6 +470,10 @@ codex → claude-code → cursor → gemini-cli → qwen-code → factory-droid 
 If Plexus already has an item with the same ID, the Plexus version is the
 default winner. The preview should expose that as `preferredSource: "plexus"`;
 an agent preference must not overwrite an existing Plexus store item.
+
+Skill updates intentionally do not use `runShareAll()`: `applySkillUpdate()`
+fans the store out through `runSync()`, so native config is never imported or
+conflict-resolved during an update.
 
 ### 4.2 Import
 
@@ -550,6 +630,114 @@ available built-in agents. The status model reports installed/enabled state,
 target path, symlink target, and whether target contents match the canonical
 rules file.
 
+### 4.9 Skill Updates
+
+Core: `packages/core/src/market/update.ts`.
+
+Entry points:
+
+- `GET /api/skills/updates` (all personal skills) and
+  `GET /api/skills/updates?id=<id>` (one skill)
+- `POST /api/skills/updates` with `{ id, force? }` to update one skill, or
+  `{ all: true, forceIds?: string[] }` to update every eligible skill, forcing
+  only the explicitly confirmed skill ids
+- Skills page `/skills`: status badges, per-skill Update, Update all, and
+  refresh-after-update (see below)
+- `plexus skills check [id] [--json]`
+- `plexus skills update <id> [--force]`
+- `plexus skills update --all [--force]`
+
+Core functions: `checkSkillUpdate(id)`, `checkSkillUpdates()`,
+`applySkillUpdate({ id, force })`, `applySkillUpdates({ force?, forceIds? })`.
+`force` on the batch API is the explicit CLI escape hatch
+(`plexus skills update --all --force`); the browser/API batch path uses
+`forceIds`.
+
+Skills page UI: `apps/web/components/skills-editor.tsx` merges
+`GET /api/skills/effective` with `GET /api/skills/updates` through the pure
+view-model in `apps/web/lib/skill-updates.ts` (unit-tested in
+`apps/web/test/skill-updates.test.ts`). The panel checks updates on mount and
+on Refresh; per-row status is one of update available, local modified, up to
+date, untracked, check failed, or checking. Team/native effective rows and
+personal skills without recorded source (`no-source`) are untracked: they show
+why they cannot be updated and never offer an Update action. Update-available
+rows send `{ id }`; locally modified rows open an explicit confirmation naming
+the skill (and whether upstream also moved) before sending `{ id, force: true }`.
+Update all is planned from the same view: it covers update-available and
+modified rows, calls `{ all: true }` when every eligible skill is clean, and
+otherwise asks for confirmation listing every skill whose local changes could be
+replaced (modified rows, plus locally modified rows whose check failed, since
+apply retries their upstream check), then sends `{ all: true, forceIds: [...] }`
+with exactly those confirmed ids. The API rejects a blanket
+`{ all: true, force: true }`, so a clean skill that is edited after the check
+still hits the local-modification guard and is skipped instead of overwritten.
+Batch results report updated, unchanged, failed, sync-failed, and skipped
+(local-modified vs untracked) entries; single results distinguish updated,
+unchanged, sync-failed (store written, agent sync failed), and failed without
+writes. Every update attempt refreshes effective rows and update checks. The
+existing add/delete/toggle actions, `/api/sync`, and the Dashboard Sync CTA
+remain unchanged — the update action is additive. All Skills page copy is
+localized in English and Chinese.
+
+Check model (one entry per personal skill, including untracked ones):
+
+```ts
+status: "up-to-date" | "update-available" | "modified" | "no-source" | "error";
+localModified: boolean; // current bundle fingerprint !== recorded fingerprint
+updateAvailable: boolean; // resolved upstream commit !== recorded commit
+```
+
+- When an install could not record a `commit` (best-effort GitHub commit
+  lookup), check downloads and validates the upstream revision and compares its
+  staged bundle fingerprint with the installed fingerprint. A clean, unchanged
+  skill reports up-to-date instead of update-available; a genuinely different
+  upstream content reports update-available and records the commit on apply.
+- `modified` takes precedence over `update-available`; both flags stay truthful.
+- Deleted repos, missing refs, GitHub rate limits, and invalid recorded source
+  paths produce `status: "error"` with a visible `error` and `code`.
+
+Apply behavior:
+
+1. Untracked skills and unknown ids fail without writes; a locally modified
+   bundle is refused (`local-modified`) unless `force` is passed.
+2. Resolve the recorded repo/ref on GitHub and download the resolved commit.
+3. Read only the recorded `source.path` (never rediscover the repo layout);
+   the resolved file and its sibling resources must remain inside the extracted
+   repository (realpath containment), and a missing or invalid `SKILL.md` fails
+   without touching the store or agents.
+4. Stage the new bundle (serialized `SKILL.md`, sibling resources, sidecar with
+   preserved `enabledAgents` and refreshed `commit`, `fingerprint`,
+   `installedAt`), snapshot the previous canonical bundle plus native agent
+   files with `snapshotSkillUpdate()`, then atomically swap the canonical
+   directory so stale files are removed.
+5. Fan out through `runSync()` (the store -> agents sync path) and return
+   per-agent `SyncResult[]`. `runShareAll()` / import are not used, so
+   native-only config is never imported during an update.
+6. Upstream, validation, staging, and backup failures leave the store and
+   native agents untouched. Sync failures after the store write are reported as
+   `sync-failed` with `updated: true` and the backup path.
+7. A successful update records **two** snapshots by design: the explicit
+   `snapshotSkillUpdate()` snapshot (returned as `backup`; previous canonical
+   bundle with `agent: null` plus native agent files) is taken before the swap,
+   then `runSync()` takes its own regular snapshot of native configs. Both are
+   kept for now; tests assert the pre-update snapshot contents and the presence
+   of the sync snapshot rather than exact global counts.
+
+Out of scope: multi-skill repositories and updating skills with no tracked
+source.
+
+`POST /api/skills/updates` status codes: `404` unknown skill, `409` local
+modifications without `force`, `422` invalid/missing source or `SKILL.md`,
+`502` upstream/rate-limit failure, `500` store or sync failure; `{ all: true,
+forceIds }` returns `200` with per-skill `results` and `skipped` entries.
+Malformed or non-object JSON bodies, malformed `forceIds`, `forceIds` without
+`all: true`, and blanket `{ all: true, force: true }` return `400` before any
+core write.
+
+`plexus skills update` prints the `backup` path and per-agent results for
+`sync-failed` outcomes (`updated: true`), so a partial update reports what
+changed and where to restore from. `--json` always prints the raw core result.
+
 ---
 
 ## 5. Backup And Safety Invariants
@@ -562,12 +750,20 @@ The backup module is load-bearing:
 
 ```ts
 snapshotAgentConfigs({ reason });
+snapshotSkillUpdate({ skillId, skillDir, reason });
 snapshotSingleFile(absPath, reason);
 listBackups();
 restoreSnapshot(id);
 quarantineCollision({ agent, sourcePath });
 cleanupLegacyResidue();
 ```
+
+`snapshotAgentConfigs()` and `snapshotSkillUpdate()` both snapshot native agent
+MCP files, native skill bundles, and OpenCode command projections
+(`~/.config/opencode/commands/*.md`, which `runSync()` can rewrite during an
+update). `snapshotSkillUpdate()` additionally captures the canonical skill
+bundle being replaced (manifest entry with `agent: null`). It throws when the
+canonical bundle cannot be copied so callers abort before writing.
 
 ### Backup Layout
 
@@ -579,7 +775,9 @@ cleanupLegacyResidue();
 │   ├── claude-code-mcp.json
 │   ├── cursor-mcp.json
 │   ├── codex-mcp.toml
-│   └── claude-code-skill-example.<hash>/
+│   ├── opencode-command-example.md
+│   ├── claude-code-skill-example.<hash>/
+│   └── personal-skill-example.<hash>/   # canonical bundle (skill updates)
 ├── _collisions/
 └── _legacy-residue/
 ```
@@ -591,18 +789,31 @@ cleanupLegacyResidue();
    safe.
 2. **Never follow a symlink when removing.** Use `lstat` first. If it is a
    symlink, `unlink` the link. If it is a real directory, then `rm -r`.
+   Canonical skill bundle removal (`deleteSkill()`, `moveDirectory()` EXDEV
+   cleanup, and `commitStagedSkillBundle()` old-bundle cleanup) goes through
+   `safeRemove()` for this reason.
 3. **No inline `.plexus-backup-*` residue.** Real collisions belong under
    `backups/_collisions/`, not next to agent files.
 4. **Restore is destructive by design.** `restoreSnapshot()` removes the
    current file/symlink/directory and writes the backed-up file bytes or copied
    directory back to the original path. Directory symlinks are recreated when
-   possible, falling back to the copied directory snapshot.
+   possible, falling back to the copied directory snapshot. Snapshotted OpenCode
+   command projections are restored as regular files carrying the captured
+   bytes, because the Plexus command-cache target may have been rewritten by
+   the update.
 5. **Ring buffer keeps 20 snapshot directories.** `_collisions` and
    `_legacy-residue` live under the same backup root; be careful changing
    pruning behavior.
 6. **Instruction file edits snapshot first.** The agent file editor calls
    `snapshotSingleFile()` before saving `CLAUDE.md`, `AGENTS.md`, or other
    allowed text files.
+7. **Tracked skill updates snapshot first.** `applySkillUpdate()` calls
+   `snapshotSkillUpdate()` before replacing the canonical bundle, so the
+   previous canonical bundle and affected agent files are restorable from one
+   snapshot. Never publish a partial update after a failed backup. A successful
+   update also lets `runSync()` take its regular native-config snapshot after
+   the canonical swap; the pre-update snapshot returned as `backup` is the
+   recovery point for the previous canonical bundle.
 
 ### File Edit Route Safety
 
@@ -707,13 +918,40 @@ Current behavior:
 
 Component: `apps/web/components/skills-editor.tsx`.
 
-Current behavior mirrors MCP:
+Current behavior mirrors MCP, plus the market update workflow:
 
 - rows come from `getEffectiveSkills()`
 - native rows promote to personal on toggle
 - personal rows can be created/deleted
 - team rows are read-only in the UI
 - created skills generate `SKILL.md` frontmatter automatically
+- a "Market updates" panel checks `GET /api/skills/updates` on mount and via
+  Refresh; per-row badges show update available, local modified, up to date,
+  untracked, check failed, or checking, together with commit/range hints
+- update-available rows offer a one-click Update; locally modified rows offer
+  Update…/Reset… and require an explicit confirmation dialog before sending
+  `force: true`; untracked rows offer no update and explain why
+- Update all updates every eligible skill (update-available plus modified,
+  with a confirmation dialog listing every skill whose local edits could be
+  replaced; the confirmed ids are sent as `forceIds`, including locally modified
+  rows whose check failed) and reports updated / unchanged / failed / skipped
+  counts; both single and batch outcomes include sync failures after a store
+  write
+- after any update the page refreshes effective rows and update checks; a
+  native-to-personal promotion also re-checks statuses
+- English and Chinese copy is built into the component via `useLanguage()`
+- the add/delete/toggle flows and the Dashboard Sync CTA remain unchanged
+
+The pure merge/planning/result-parsing logic lives in
+`apps/web/lib/skill-updates.ts` and is covered by
+`apps/web/test/skill-updates.test.ts` (`npm run test:web`). The update API's
+status mapping and validation are covered by
+`apps/web/test/skills-updates-route.test.ts`. The browser flow is covered by
+`e2e/web/skills-update.spec.ts` (Playwright + real Next server + temp HOME; only
+`/api/skills/updates` is intercepted, so no live GitHub). The view-model tests
+include the safety rule that team/native rows and personal skills without a
+check result or recorded source are treated as untracked and never offer an
+update.
 
 ### Market `/market`
 
@@ -726,8 +964,14 @@ and installs one repo as one skill into the personal store
 parallel, dedupes, sorts the union by stars (GitHub's `OR` operator cannot
 combine `topic:` qualifiers), caps the list at 150, and paginates it in memory
 (30 per page, up to 5 pages). Install prefers a root `SKILL.md` or the only
-`SKILL.md` in the tree, and rejects multi-skill collections with a clear
-message.
+`SKILL.md` in the tree, rejects multi-skill collections and `SKILL.md` files
+without usable YAML frontmatter (`name` required) with a clear message, and
+enforces realpath containment for the selected file and sibling resources before
+copying. Install also records source provenance and a bundle fingerprint in
+`.plexus.json` while leaving `SKILL.md` frontmatter untouched; the commit SHA
+is resolved best-effort. Update checks and safe updates are exposed through
+core, `/api/skills/updates`, `plexus skills ...`, and the Skills page update
+panel (see 4.9 and 6).
 
 ### Mirror `/mirror`
 
@@ -767,7 +1011,180 @@ Components:
 
 ---
 
-## 7. CLI And Scripts
+## 7. Desktop Shell
+
+`apps/desktop` is an Electron + TypeScript shell around the existing dashboard.
+It does **not** reimplement skills, market, sync, rules, or any store/API logic:
+it starts (or reuses) the existing `plexus` dashboard server and loads the
+existing Next.js UI in a `BrowserWindow`. The canonical store remains
+`~/.config/plexus/`; Electron's Chromium profile is also kept under that single
+Plexus-owned root, at `~/.config/plexus/desktop/`.
+
+### Files
+
+- `src/main.ts`: single-instance lock, window lifecycle, tray wiring, quit cleanup.
+- `src/server.ts`: `DashboardServer` owns at most one app-level server; it probes
+  for an existing Plexus server (page title, with the static favicon as a fast
+  fallback while Next dev compiles), picks a free port, spawns the existing CLI
+  server, waits for the dashboard marker, and terminates the whole process tree
+  on quit.
+- `src/runtime.ts`: preferred port, launch mode, CLI entry resolution (workspace
+  package in dev, `<resources>/plexus/dist/bin.js` when packaged), child launch env.
+- `src/packaging.ts`: signing/notarization plan derived from env (conditional
+  secrets), electron-builder config, local Electron dist reuse check.
+- `src/staging.ts`: stages the self-contained CLI + Next.js dashboard runtime
+  (including production dependency closure) for `extraResources`.
+- `src/tray.ts`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
+  menu template.
+- `src/navigation.ts`: same-origin navigation is allowed; other http(s)/mailto
+  links open in the system browser; unsafe schemes and malformed URLs are denied.
+- `src/assets.ts` + `assets/`: template menu bar icon for macOS, color tray icon
+  for Windows/Linux, and the app icon.
+- `src/loading-page.ts`: tiny self-contained startup page shown while the
+  dashboard server starts/compiles.
+- `scripts/launch.mjs`: local launcher that strips an inherited
+  `ELECTRON_RUN_AS_NODE` flag and builds the CLI on demand.
+- `scripts/package.mjs`: build → stage runtime → derive electron-builder config
+  → run electron-builder (`--publish never`), writing `apps/desktop/release/`.
+- `build/`: packaged app icons (`icon.icns`, `icon.ico`, `icons/*.png`), derived
+  from `assets/icon.png`.
+
+### Behavior
+
+- **Server reuse / single server:** `DashboardServer.ensure()` probes the
+  preferred port (`PLEXUS_PORT` or `--port`, default `7777`) and successive
+  ports. A Plexus dashboard found there is reused; the first free port is used
+  to start the existing CLI as `plexus start -p <port> --host 127.0.0.1 ...`
+  (so desktop-spawned Next binds loopback only); if the whole 20-port window is
+  occupied, an OS-assigned port is used. Concurrent `ensure()` calls share one
+  startup promise, and `app.requestSingleInstanceLock()` focuses the existing
+  app instead of starting a second instance/server.
+- **Dev mode:** `--dev` / `PLEXUS_DESKTOP_MODE=dev` forces `next dev` in
+  development builds; otherwise an existing `.next/` production build is
+  preferred, matching the CLI. Packaged builds only ship production output and
+  ignore dev mode.
+- **Tray / menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
+  `MCP Servers`, and `Quit Plexus`. Route entries navigate the main window to
+  the matching dashboard route. The icon is a template image on macOS and a
+  color icon on Windows/Linux. Tray creation is best-effort via
+  `createTraySafely()`: on a headless/CI host without a tray or AppIndicator,
+  startup logs the failure and continues without a tray icon; the window,
+  routes, hide-on-close, and quit cleanup still work.
+- **Window lifecycle:** closing the window hides it rather than quitting, so
+  the app stays available from the tray on every platform. `Quit Plexus` or
+  Cmd+Q runs `before-quit` cleanup: the owned server is stopped (a reused
+  external server is left running), the window closes, and the app exits.
+- **External links:** GitHub/external links open in the system browser instead
+  of spawning Electron windows.
+- **Startup failures:** if the server cannot start, the shell shows the server
+  output in an error dialog and exits. Closing the loading window during startup
+  does not stop the server or quit the app.
+
+### Packaging and release
+
+Packaged builds are self-contained: end users need no system Node.
+
+- `electron-builder` puts the compiled shell (`dist/**`, `package.json`) in
+  `app.asar`; `assets/` goes to `<resources>/assets`.
+- `src/staging.ts` stages the built CLI + web dashboard + workspace packages +
+  CLI production dependency closure into `apps/desktop/.packaging/resources/plexus`,
+  copied to `<resources>/plexus`. The workspace packages are staged under
+  `node_modules` (`plexus-agent-config-core`, `plexus-agent-config-web`) so the
+  CLI's normal web lookup and bare imports work without rewriting compiled
+  imports.
+- **Gotcha:** electron-builder's file copier skips a root-level `node_modules`,
+  so the staged runtime lives under `.packaging/resources/plexus` and
+  `extraResources` copies `{ from: ".packaging/resources", to: "." }` into
+  Electron's resources root — never point `extraResources` at a directory with
+  root `node_modules`.
+- Staging prunes `.next/cache`, `.d.ts`, `.map`, `.tsbuildinfo`, and optional
+  `@next/swc-*` binaries (production `next start` does not load SWC; the
+  runtime is ~160 MB instead of ~430 MB).
+- At runtime, `src/runtime.ts` locates `<resources>/plexus/dist/bin.js` when
+  `app.isPackaged` and spawns it with Electron-as-Node
+  (`ELECTRON_RUN_AS_NODE=1`); the packaged app never uses a system `node`.
+- `src/packaging.ts` builds the electron-builder config from the environment.
+  Signing is conditional: no secrets → ad-hoc macOS signing
+  (`identity: "-"`) / unsigned Windows artifacts; `CSC_LINK`/`CSC_NAME` →
+  Developer ID signing; complete Apple credentials + macOS signing → notarize;
+  `WIN_CSC_LINK` → Windows signing. Partial Apple credentials or notarization
+  credentials without signing fail the build. `CSC_IDENTITY_AUTO_DISCOVERY=false`
+  opts out to a fully unsigned macOS bundle.
+- Icons: `apps/desktop/build/{icon.icns,icon.ico,icons/*.png}` are committed and
+  picked up by electron-builder defaults.
+- `scripts/package.mjs` writes a generated config to
+  `apps/desktop/.packaging/electron-builder.json` and always runs with
+  `--publish never`; artifacts land in `apps/desktop/release/`. It reuses the
+  Electron installed by `npm ci` when the target platform/arch/version matches
+  the host; otherwise electron-builder downloads the matching Electron.
+- Release automation is orchestrated by `.github/workflows/publish-npm.yml`
+  (display name `release`), the single `v*.*.*` tag / `workflow_dispatch` entry.
+  It runs the reusable verify matrix (`_verify.yml`) and required Ubuntu E2E gate
+  (`_e2e.yml`), builds the 4-platform desktop matrix through reusable
+  `release-desktop.yml` (macOS arm64/x64, Windows x64 NSIS, Linux x64 AppImage +
+  deb), publishes npm (idempotently), then calls reusable `release.yml` to
+  create/update the GitHub Release, assert the 7-file artifact set, generate and
+  verify `SHA256SUMS.txt`, verify the release timestamp before upload, upload
+  artifacts + checksums once with `--clobber`, and assert the 8 asset names.
+  Signing secrets are mapped per platform; empty secrets keep the builds
+  ad-hoc/unsigned. `publish-npm.yml` keeps its filename because npm Trusted
+  Publishing is configured for it (see below).
+- `scripts/version-files.mjs` is the single source of truth for versioned
+  manifests and internal pins; `bump.mjs`, `release-commit.mjs`, and
+  `release-npm.mjs` all use it (desktop included).
+- Full build/signing/smoke documentation: `docs/desktop-release.md`.
+- Verified locally on macOS arm64 (ad-hoc, no secrets): `--dir`/zip packaging,
+  app launch, bundled CLI without system Node, routes, `SIGTERM` cleanup. DMG
+  was blocked by the sandbox (`hdiutil` EPERM). Windows NSIS and Linux
+  AppImage/deb were cross-built on macOS only as config smokes (not shippable
+  or launched); native CI runners build all platform artifacts.
+
+### Launch environment
+
+- `PLEXUS_PORT` / `--port <port>`: preferred dashboard port (default `7777`).
+- `PLEXUS_DESKTOP_MODE=dev` / `--dev`: force Next dev mode (development builds).
+- `PLEXUS_CLI_BIN`: override the CLI entry (default: workspace
+  `plexus-agent-config` in dev, `<resources>/plexus/dist/bin.js` when packaged).
+- `PLEXUS_WEB_DIR`: passed through to the CLI web-dir lookup.
+- `PLEXUS_NODE_BIN`: run the CLI/Next server with a specific Node binary;
+  otherwise the desktop uses Electron's Node runtime
+  (`ELECTRON_RUN_AS_NODE=1`).
+- Release signing env: `CSC_LINK`, `CSC_NAME`, `CSC_KEY_PASSWORD`,
+  `CSC_IDENTITY_AUTO_DISCOVERY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`,
+  `APPLE_TEAM_ID`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`,
+  `APPLE_KEYCHAIN_PROFILE`, `APPLE_KEYCHAIN`, `WIN_CSC_LINK`,
+  `WIN_CSC_KEY_PASSWORD` (see `docs/desktop-release.md`).
+
+Commands from the repo root:
+
+```text
+npm run dev:desktop    # build desktop TS + launch Electron in dev mode
+npm run start:desktop  # build desktop TS + launch Electron (prefers .next)
+npm run build:desktop  # tsc for apps/desktop
+npm run test:desktop   # vitest for the shell + packaging modules
+npm run dist:desktop   # build + stage + package (current platform/arch)
+npm run dist:desktop -- --mac --arm64           # e.g. macOS arm64 dmg + zip
+npm run dist:desktop -- --win --x64             # Windows NSIS
+npm run dist:desktop -- --linux --x64           # Linux AppImage + deb
+npm run dist:desktop -- --mac --arm64 --dir     # unpacked app for smoke tests
+```
+
+The lifecycle is automated in `e2e/desktop/electron-smoke.spec.ts` (Playwright
+`_electron`): isolated HOME + ephemeral non-7777 port, launch/window title,
+dashboard routes (including the tray's `/market` route with a mocked
+`/api/market`, and `/agents/[id]`), hide-to-tray on window close, activate
+re-open, graceful quit that releases the owned server port, and a second Electron
+launch against the same profile that exits without starting another server
+(`npm run test:e2e:desktop`; requires `npm run build` and a display — Linux CI
+needs `xvfb-run -a`). The tray menu template and route callbacks are unit-tested
+in `apps/desktop/test/tray.test.ts`. Packaged-artifact launch smoke tests across
+all four targets and native tray automation remain manual/future work; Windows
+and Linux share the same menu/lifecycle code path and icon assets but packaged
+builds are not yet manually verified.
+
+---
+
+## 8. CLI And Scripts
 
 ### CLI
 
@@ -777,29 +1194,47 @@ Commands:
 
 ```text
 plexus
-plexus start [port] [-p <port>]
+plexus start [port] [-p <port>] [--dev|--prod] [--host <host>]
 plexus detect
 plexus join <git-url>
 plexus pull
 plexus sync [--prefer <agent>]
+plexus skills check [id] [--json]
+plexus skills update <id> [--force]
+plexus skills update --all [--force]
 plexus status
 plexus help
 ```
 
+`plexus skills ...` lives in `packages/cli/src/skills.ts` (tested in
+`packages/cli/test/skills.test.ts`). `skills check` exits `1` only when a check
+fails (updates being available is still exit `0`); `skills update` exits `1`
+when refused or failing. `--json` prints the raw core result.
+
 `plexus` / `plexus start` locates `apps/web`, resolves the Next.js CLI from
 that directory, and runs it with the current Node binary:
 
-- `next start` if `.next/` exists
-- otherwise `next dev`
+- `next start` if `.next/` exists (or `--prod` is passed)
+- otherwise `next dev` (`--dev` forces this even when `.next/` exists)
 
 It deliberately does not spawn `npm`: on Windows `npm` is an `npm.cmd` shim
 that `spawn()` cannot execute (issue #9 ENOENT). Keep it that way. Both a
 positional port (`plexus start 7778`) and `-p <port>` are honored.
+`--host <host>` / `-H <host>` is forwarded to Next as `-H`; the desktop shell
+uses `--host 127.0.0.1` so its server stays loopback-only. `PLEXUS_WEB_DIR`
+overrides the web directory lookup (useful for the desktop shell and packaged
+builds).
 
-The bootstrap logic is unit-tested in `packages/cli/test/start.test.ts`
-(`npm run test:cli`, part of `npm run verify`). The tests pin the two issue #9
-regressions: the spawn command must be `process.execPath` (never `npm`), and
-positional ports must be honored.
+Signals are forwarded to the Next child (`SIGINT`/`SIGTERM`), and the CLI waits
+for Next to exit before exiting itself so parent process-group cleanup sees the
+whole tree disappear.
+
+The bootstrap logic is unit-tested in `packages/cli/test/start.test.ts`,
+`packages/cli/test/bin-start.test.ts`, and
+`packages/cli/test/bin-start-flags.test.ts` (`npm run test:cli`, part of
+`npm run verify`). The tests pin the issue #9 regressions (the spawn command
+must be `process.execPath`, never `npm`; positional ports must be honored) plus
+the desktop-facing `--dev`/`--host` flags and signal forwarding.
 
 This is convenient for the monorepo and `npm link`. A fully packaged
 zero-install `npx plexus` distribution is still a release-hardening item;
@@ -811,18 +1246,75 @@ Root `package.json`:
 
 ```text
 npm run dev          # web dev server on :7777
-npm run build        # build all workspaces
+npm run dev:desktop  # Electron desktop shell in dev mode
+npm run start:desktop # Electron desktop shell, preferring a production build
+npm run build        # build core + web + cli + desktop
 npm run build:core
 npm run build:cli
+npm run build:desktop
+npm run dist:desktop # build + stage runtime + package desktop app (current OS/arch)
 npm run typecheck
 npm run test
 npm run test:core
+npm run test:cli
+npm run test:web    # web vitest: view-model + /api/skills/updates route
+npm run test:desktop
+npm run test:scripts
+npm run test:e2e    # Playwright browser flow + Electron smoke (built artifacts + Chromium)
+npm run test:e2e:web
+npm run test:e2e:desktop
+npm run test:all    # verify + E2E
 npm run check        # biome check
-npm run verify       # biome + core tests + all builds
+npm run verify       # biome + core/cli/web/desktop/script tests + all builds
 npm run bump:patch
 npm run release:patch
 npm run ship -- "<subject>"
 ```
+
+Web tests (`npm run test:web`) cover the Skills update view-model
+(`apps/web/test/skill-updates.test.ts`) and the `/api/skills/updates` route
+(`apps/web/test/skills-updates-route.test.ts`); they are part of
+`npm run verify`.
+
+Browser/Electron E2E is deliberately **not** part of `npm run verify`:
+`scripts/release-npm.mjs` runs `verify` inside the npm publish job without
+Chromium/Xvfb; E2E runs as a separate required gate in CI and the release
+pipeline instead. E2E runs against production build output (`npm run build`)
+and needs Playwright's Chromium:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
+npm run build
+npx playwright install chromium    # Linux CI: npx playwright install --with-deps chromium
+npm run test:e2e                   # web + desktop projects, workers=1
+# Linux headless desktop smoke: xvfb-run -a npm run test:e2e
+```
+
+- The web E2E (`e2e/web/skills-update.spec.ts`) starts `next start` on an
+  ephemeral loopback port with a temporary `HOME`/`USERPROFILE` and intercepts
+  only `/api/skills/updates`, so no test touches real Plexus state, real agent
+  config, or GitHub.
+- The Electron E2E (`e2e/desktop/electron-smoke.spec.ts`) uses Playwright
+  `_electron`, strips an inherited `ELECTRON_RUN_AS_NODE`, uses its own temp
+  HOME and a non-7777 port, mocks `/api/market` for the tray's `/market` route,
+  covers `/agents/[id]`, and cleans up the owned server/port on quit (with a
+  port-owner safety net for crashes). A second test spawns another Electron
+  process against the same profile and asserts the single-instance lock makes it
+  exit without starting a second server. It passes `--no-sandbox --disable-gpu`
+  by default for sandboxed/headless hosts; override with
+  `PLEXUS_E2E_ELECTRON_FLAGS`.
+- Helpers fail with a build hint when `apps/web/.next`, `packages/*/dist`, or
+  `apps/desktop/dist` are missing. `npm run test:all` runs `verify` (which
+  builds) and then `test:e2e`.
+- CI wiring (`.github/workflows/ci.yml`): the `verify` matrix runs the full
+  `npm run verify` + `npm run typecheck` on Ubuntu 20.19.6/20.x/22.x and macOS
+  20.x/22.x (required) plus Windows 22.x (advisory). A separate required `e2e`
+  job on `ubuntu-24.04` installs Chromium + Electron runtime libs, builds, and
+  runs `xvfb-run -a npm run test:e2e`; macOS/Windows E2E jobs are advisory.
+  Caches cover npm, `.cache/electron`, `.cache/electron-builder`, and
+  `.cache/ms-playwright`. The release-asset guards and workflow topology are
+  covered by `npm run test:scripts` (`scripts/release-assets.test.mjs`,
+  `scripts/workflows.test.mjs`).
 
 `scripts/ship.mjs` is the one-shot release path:
 
@@ -836,9 +1328,79 @@ npm run ship -- "<subject>"
 Do not run `ship` casually when the worktree contains user changes that should
 not be included.
 
+Version syncing lives in `scripts/version-files.mjs`: it lists the versioned
+manifests (including `apps/desktop/package.json`) and internal exact pins
+(`apps/web → core`, `apps/desktop → CLI`, `packages/cli → core` + `web`).
+`scripts/bump.mjs` updates manifests, pins, and both lockfile trees;
+`scripts/release-commit.mjs` commits the same file list; `scripts/release-npm.mjs`
+preflights versions and pins from it. `node scripts/bump.mjs --dry` prints the
+plan without writing.
+
+Desktop release steps (see `docs/desktop-release.md`):
+
+1. `npm run dist:desktop -- --<platform> --<arch>...` builds and packages the
+   current platform/arch into `apps/desktop/release/`.
+2. Push a `vX.Y.Z` tag (or run `workflow_dispatch` on `publish-npm.yml` with an
+   existing tag). `.github/workflows/publish-npm.yml` is the single release
+   orchestrator: resolve tag → verify matrix + required E2E → 4-platform desktop
+   artifacts (`release-desktop.yml`) → npm publish (Trusted Publishing) →
+   GitHub Release + `SHA256SUMS.txt` + asset assertions (`release.yml`).
+3. Signing is optional: configure the secrets from `docs/desktop-release.md`
+   to enable Developer ID signing + notarization (macOS) and Authenticode
+   signing (Windows). No secrets are currently configured; empty secrets produce
+   ad-hoc/unsigned builds, and no signing secrets are required for verify or E2E.
+
+### CI/CD Quality Gates
+
+- `.github/workflows/ci.yml` runs on PRs and pushes to `master`:
+  - `verify` matrix calls reusable `_verify.yml` on Ubuntu 20.19.6 / 20.x / 22.x
+    and macOS 20.x / 22.x (required) plus Windows 22.x (advisory). Each leg runs
+    `npm run verify` followed by `npm run typecheck`; Electron's binary download
+    is skipped there (`ELECTRON_SKIP_BINARY_DOWNLOAD=1`).
+  - `e2e` calls reusable `_e2e.yml` on `ubuntu-24.04` (required): builds the
+    workspaces, installs Chromium + Xvfb + Electron runtime libs (GTK3,
+    libnotify, libsecret, xss/xtst, xdg-utils), runs
+    `xvfb-run -a npm run test:e2e`, and uploads traces on failure.
+  - `e2e-advisory` runs the same E2E workflow on macOS/Windows with
+    `advisory: true`; hosted-runner GUI/tray quirks stay visible without
+    becoming required gates.
+  - Windows hardening: `.gitattributes` forces LF checkout (`* text=auto eol=lf`;
+    binary assets are unset) so Biome does not report hundreds of CRLF
+    diagnostics on Windows checkouts. Windows build/test/package steps also set
+    `USERPROFILE` and `HOME` to a clean `$RUNNER_TEMP/plexus-home`; otherwise
+    Next's build glob fails with EPERM on the default profile's
+    `Application Data` junction. This isolation lives in `_verify.yml`,
+    `_e2e.yml`, and the Windows matrix leg of `release-desktop.yml`. Windows
+    verify/E2E jobs remain advisory until CI proves them reliable.
+- Reusable workflows are `_verify.yml`, `_e2e.yml`, `release-desktop.yml`, and
+  `release.yml`. `continue-on-error` is applied inside the reusable verify/E2E
+  jobs (`inputs.advisory`) because GitHub Actions does not allow it on a caller
+  job that uses `uses:`.
+- **npm Trusted Publishing constraint:** npm is configured for workflow filename
+  `.github/workflows/publish-npm.yml` (issue #1). npm validates the entry/calling
+  workflow filename, so `publish-npm.yml` must stay the tag/manual-dispatch entry
+  that runs the global `npm run release:npm` job. Do not rename it, do not move
+  npm publish into a `workflow_call` helper invoked from `release.yml`, and do
+  not add tag triggers to `release.yml` or `release-desktop.yml` (duplicate tag
+  runs would race and could publish twice). `release.yml` and
+  `release-desktop.yml` are `workflow_call`-only helpers called from
+  `publish-npm.yml`.
+- Release publishing is gated on `verify`, `e2e`, and desktop artifact success;
+  the `npm` job runs only after the desktop matrix, and `github-release` only
+  after npm. Concurrency is a single `release-<tag>` group with
+  `cancel-in-progress: false`, and re-dispatch is idempotent (npm skips an
+  already published version; release uploads use `--clobber`).
+- `publish-npm.yml` runs `node scripts/bump.mjs <version>` before `npm ci` on
+  the tag (and overlays `release-npm*.mjs` + `version-files.mjs` from the
+  default branch on manual dispatch). The publish job uses Node 24.x.
+- `scripts/release-assets.mjs` owns the expected 7-file desktop set, generated +
+  verified `SHA256SUMS.txt`, per-platform artifact checks, and the exact 8-asset
+  Release check; its logic and the workflow topology are tested by
+  `scripts/release-assets.test.mjs` and `scripts/workflows.test.mjs`.
+
 ---
 
-## 8. Development Rules
+## 9. Development Rules
 
 ### Communication
 
@@ -877,7 +1439,14 @@ Co-authored-by: factory-droid[bot] <138933559+factory-droid[bot]@users.noreply.g
 
 ### Node Version
 
-Use Node 20 from nvm. The user's default PATH may point to an older Node.
+Supported Node versions are `^20.19.0 || >=22.12.0` (root `engines.node`; Vite 8
+requires this floor). `.nvmrc` pins Node `20.19.6`; Node 20.17 is too old (it
+fails loading the web Vitest config) and must not be used. Node 22.12+ and
+Node 24 also work; local validation used Node 22.23.2
+(`export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"`), and the npm
+publish job uses Node 24 for Trusted Publishing (Node >= 22.14, npm >= 11.5.1).
+Node 22 is not required locally — Node 20.19.6 from `.nvmrc` is the supported
+default.
 
 ```bash
 export PATH="$HOME/.nvm/versions/node/v20.19.6/bin:$PATH"
@@ -899,7 +1468,7 @@ after confirming it is Plexus-related.
 
 ---
 
-## 9. Validation Checklist
+## 10. Validation Checklist
 
 For code or behavior changes, run:
 
@@ -918,6 +1487,13 @@ cd /path/to/Plexus
 npm run verify
 ```
 
+Web changes can run the web tests alone; they are also included in
+`npm run verify`:
+
+```bash
+npm run test:web
+```
+
 Sanity-test a running dev server:
 
 ```bash
@@ -926,6 +1502,62 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/backups
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/api/backups
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:7777/debug
 ```
+
+For desktop shell changes, run the focused tests/build, the automated E2E
+smoke, and a manual smoke:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
+cd /path/to/Plexus
+npm run test:desktop
+npm run build            # E2E needs built core/cli/web/desktop artifacts
+npx playwright install chromium
+npm run test:e2e:desktop
+npm run start:desktop
+```
+
+Manual desktop smoke: the dashboard opens in a window; the tray/menu bar icon
+lists the routes; closing the window keeps the app in the tray; a second launch
+focuses the existing instance instead of starting a second server; `Quit Plexus`
+stops the owned server and releases its port. When a Plexus server is already
+running on the preferred port, the shell should reuse it; quitting the desktop
+app must leave that external server running.
+
+Browser-level Skills update flow and Electron smoke (separate from `verify`):
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
+cd /path/to/Plexus
+npm run verify              # biome + all unit suites + all builds
+npx playwright install chromium
+npm run test:e2e            # web + desktop projects
+# Linux headless desktop: xvfb-run -a npm run test:e2e
+```
+
+The E2E harness uses temporary HOME directories and ephemeral loopback ports,
+never port 7777; it intercepts `/api/skills/updates` in the web flow and does
+not navigate `/market` in the Electron smoke, so no test calls live GitHub.
+
+Workflow YAML can be checked with any YAML parser or `actionlint` (not a repo
+dependency); the release-asset guards and workflow topology are covered by
+`npm run test:scripts` (`scripts/release-assets.test.mjs`,
+`scripts/workflows.test.mjs`).
+
+For desktop packaging changes, also run the unit tests and an unsigned local
+package smoke:
+
+```bash
+npm run test:desktop
+npm run test:scripts
+# Sandbox/CI-safe cache dirs; use --dir or `--mac zip` where hdiutil is blocked.
+ELECTRON_BUILDER_CACHE=/tmp/plexus-electron-builder-cache \
+  npm run dist:desktop -- --mac --arm64 --dir
+# Verify the app is self-contained (minimal PATH, Electron-as-Node bundled CLI):
+#   <app>/Contents/MacOS/Plexus <app>/Contents/Resources/plexus/dist/bin.js help
+```
+
+The full per-OS tray/window/dashboard checklist and signing-secret setup live in
+`docs/desktop-release.md`.
 
 After sync-related changes, also verify no inline backup residue:
 
@@ -943,7 +1575,7 @@ git diff --check -- CLAUDE.md AGENTS.md
 
 ---
 
-## 10. Known Limitations And Roadmap
+## 11. Known Limitations And Roadmap
 
 ### Suggested Next Session Plan
 
@@ -990,12 +1622,50 @@ Current limitations:
 - Team subscription can clone/pull/status, but PR proposal and conflict
   workflows are manual.
 - Custom agents are instruction-file registry records only.
+- Skill update statuses and one-click updates are covered at the view-model,
+  API-route, and browser (Playwright) layers. Browser/Electron E2E runs in CI
+  and the release gate as a separate job, so `npm run verify` alone still does
+  not run those flows.
+- Skill updates cover single-skill tracked repos through the recorded
+  `SKILL.md` path; multi-skill repos and untracked skills are not updated.
 - Rules apply covers built-in agents only; custom agent rules projection is not
   wired yet.
 - Project-scoped MCP files are not managed.
 - Secrets are plaintext in the local store.
 - Packaged `npx plexus` distribution is not fully hardened.
-- Windows is unverified.
+- Windows is best-effort: the Windows verify and E2E CI jobs are advisory, and
+  packaged Windows builds are not manually verified yet. Windows jobs check out
+  LF (`.gitattributes`) and isolate `USERPROFILE`/`HOME` for build/test/package
+  steps, but remain advisory until CI proves them stable.
+- No signing/notarization secrets are configured yet, so published desktop
+  artifacts are ad-hoc/unsigned until the secrets in `docs/desktop-release.md`
+  are added (partial Apple credentials fail the macOS job by design). CI can
+  verify artifact names, checksums, and release asset lists, but Gatekeeper
+  acceptance, notarization/stapling, Authenticode chain/SmartScreen, and
+  installer UX require signing secrets and/or real hardware.
+- The tray menu and window lifecycle are automated via Playwright `_electron`
+  on macOS (plus the dev-shell/package smoke); Windows/Linux packaged builds
+  come from the release workflow but are not manually verified yet. Linux
+  desktop E2E runs under Xvfb with Electron runtime libs installed by CI; tray
+  creation degrades gracefully (no tray icon) when the host has no
+  tray/AppIndicator host.
+- Browser/Electron E2E requires a prior `npm run build` plus Playwright's
+  Chromium download; it is intentionally kept out of `npm run verify` and runs
+  as a separate required CI/release job (macOS/Windows E2E jobs are advisory).
+- Node support is `^20.19.0 || >=22.12.0` (Vite 8); `.nvmrc` pins `20.19.6`.
+  Node 20.17 is unsupported. CI tests Node 20.19.6/20.x/22.x; local validation
+  used Node 22.23.2.
+- The desktop shell has no compact menu bar panel, launch-at-login, or
+  auto-update (explicitly out of scope for the shell).
+- Release automation is a single orchestrator (`publish-npm.yml`), gated on
+  verify + E2E and desktop builds, with `SHA256SUMS.txt` and release asset
+  assertions. Recovery re-dispatch rebuilds the full pipeline and targets tags
+  that include the desktop/release pipeline (v0.0.20+); pre-#20 tags cannot be
+  rebuilt through the orchestrator because they predate the desktop workflow.
+  `publish-npm.yml` cannot be renamed without reconfiguring npm Trusted
+  Publishing.
+- macOS DMG creation needs a host where `hdiutil` can create disk images; use
+  `--mac zip` or `--dir` in restricted sandboxes.
 
 Recently important fixes that must not regress:
 
@@ -1006,10 +1676,56 @@ Recently important fixes that must not regress:
 - Legacy residue cleanup hides/quarantines old `.plexus-backup-*` entries.
 - Instruction file edits snapshot with `snapshotSingleFile()`.
 - Debug snapshots must not include file contents.
+- Desktop window close hides to the tray instead of quitting; Quit stops only
+  the server the desktop owns and waits for the whole CLI/Next process group to
+  exit before the app quits.
+- Desktop reuses an existing Plexus server when one is running and starts at
+  most one app-level server; shell-spawned Next binds `127.0.0.1` only.
+- Desktop Chromium user data stays under `~/.config/plexus/desktop/`, not an
+  OS-specific app-support directory.
+- Closing the loading window during startup must not stop the dashboard server
+  or quit the app.
+- Packaged builds resolve the bundled CLI from `<resources>/plexus/dist/bin.js`
+  and never require a system Node; the runtime must stay outside `app.asar` and
+  under a non-root `node_modules` inside the `extraResources` source directory.
+- Packaged builds always run production output (`--dev` is ignored when
+  packaged); CI/local builds without signing secrets must stay buildable
+  (ad-hoc macOS signing, unsigned Windows).
+- `scripts/version-files.mjs` must include every workspace manifest and
+  internal pin; `version-files.test.mjs` discovers workspaces from the root
+  `package.json` and fails when one is missing (this caught `apps/desktop`).
+- `plexus skills update` reports the backup path and per-agent results for
+  post-write `sync-failed` outcomes (both single and update-all).
+- `/api/skills/updates` rejects malformed/non-object JSON bodies with `400`
+  before touching core.
+- Tray creation failure degrades to no tray icon instead of aborting desktop
+  startup (headless/CI portability).
+- `publish-npm.yml` must remain the only tag/dispatch release entry and the
+  workflow that invokes npm publish: npm Trusted Publishing is pinned to that
+  filename. Do not rename it or re-add tag triggers to `release.yml` /
+  `release-desktop.yml`.
+- The release timestamp guard (`scripts/verify-release.mjs`) must run before
+  uploading assets; it can delete/recreate a backdated release and would drop
+  attached assets.
+- CI must keep browser/Electron E2E out of `npm run verify` (the npm publish
+  job runs verify without Chromium/Xvfb) and run the E2E gate separately.
+- Node 20.17 fails web Vitest config loading; `.nvmrc` (20.19.6) and root
+  `engines.node` (`^20.19.0 || >=22.12.0`) are the supported floor (Vite 8).
+- Signing remains conditional: empty secrets must produce ad-hoc/unsigned
+  builds, and verify/E2E jobs must not require signing secrets.
+- Windows CI/build must keep LF checkouts (`.gitattributes`) and isolated
+  `USERPROFILE`/`HOME` during Next builds/packaging; otherwise Biome reports
+  CRLF errors and Next's glob fails with EPERM on the `Application Data` profile
+  junction. `_verify.yml`, `_e2e.yml`, and the Windows leg of
+  `release-desktop.yml` all apply the isolation.
+- `scripts/bundle-npm-deps.mjs` must rewrite bare `plexus-agent-config-core`
+  imports in every compiled CLI `dist/*.js` module (not just `bin.js`);
+  `release-npm.mjs` inspects all of them. `npm run release:npm:dry` must pass
+  before a real release (a bare `skills.js` import broke the tarball smoke).
 
 ---
 
-## 11. Quick Reference
+## 12. Quick Reference
 
 | Question | File |
 |---|---|
@@ -1018,6 +1734,9 @@ Recently important fixes that must not regress:
 | Config YAML I/O | `packages/core/src/store/config.ts` |
 | MCP YAML I/O | `packages/core/src/store/mcp.ts` |
 | Skill frontmatter I/O | `packages/core/src/store/skills.ts` |
+| Skill sidecar, provenance, bundle fingerprint, staging/swap | `packages/core/src/store/skills.ts` |
+| Skill update checks/apply | `packages/core/src/market/update.ts` |
+| Skill source download/commit helpers | `packages/core/src/market/source.ts` |
 | Rules text I/O | `packages/core/src/store/rules.ts` |
 | Team/personal merge | `packages/core/src/store/merge.ts` |
 | Custom agents lite store | `packages/core/src/store/custom-agents.ts` |
@@ -1032,11 +1751,31 @@ Recently important fixes that must not regress:
 | Effective MCP/skill tables and toggles | `packages/core/src/effective/index.ts` |
 | Import native config | `packages/core/src/import/from-agents.ts` |
 | Mirror/spread | `packages/core/src/spread/index.ts` |
-| Backups, restore, quarantine | `packages/core/src/backup/index.ts` |
+| Backups, restore, quarantine, skill-update snapshot | `packages/core/src/backup/index.ts` |
 | Team Git subscription | `packages/core/src/team/git.ts` |
-| Skills market search/install | `packages/core/src/market/` |
+| Skills market search/install/update | `packages/core/src/market/` |
 | Debug snapshot | `packages/core/src/debug/index.ts` |
 | CLI | `packages/cli/src/bin.ts` |
+| CLI dashboard bootstrap | `packages/cli/src/start.ts` |
+| CLI skill update commands | `packages/cli/src/skills.ts` |
+| Desktop Electron entry / lifecycle | `apps/desktop/src/main.ts` |
+| Desktop server reuse/start/stop | `apps/desktop/src/server.ts` |
+| Desktop launch config / env / packaged CLI paths | `apps/desktop/src/runtime.ts` |
+| Desktop signing plan + electron-builder config | `apps/desktop/src/packaging.ts` |
+| Desktop runtime staging (CLI + web + deps) | `apps/desktop/src/staging.ts` |
+| Desktop package script | `apps/desktop/scripts/package.mjs` |
+| Desktop tray routes and menu | `apps/desktop/src/tray.ts` |
+| Desktop navigation / external-link policy | `apps/desktop/src/navigation.ts` |
+| Desktop tray/app icons | `apps/desktop/assets/` |
+| Packaged app icons (icns/ico/png set) | `apps/desktop/build/` |
+| CI workflows (verify matrix + E2E) | `.github/workflows/ci.yml`, `_verify.yml`, `_e2e.yml` |
+| Release orchestrator (npm Trusted Publishing entry) | `.github/workflows/publish-npm.yml` |
+| Desktop release build helper | `.github/workflows/release-desktop.yml` |
+| GitHub Release + checksums helper | `.github/workflows/release.yml` |
+| Release artifact/checksum/asset guard | `scripts/release-assets.mjs` |
+| Workflow topology tests | `scripts/workflows.test.mjs` |
+| Desktop build/signing/release docs + smoke checklist | `docs/desktop-release.md` |
+| Versioned manifests + internal pins | `scripts/version-files.mjs` |
 | Sidebar nav and version badge | `apps/web/components/app-sidebar.tsx` |
 | Dashboard | `apps/web/app/page.tsx` |
 | Skills market UI | `apps/web/components/skills-market.tsx` |
@@ -1047,6 +1786,16 @@ Recently important fixes that must not regress:
 | Agent file edit API | `apps/web/app/api/agent/[id]/file/route.ts` |
 | Rules API | `apps/web/app/api/rules/route.ts` |
 | Rules UI | `apps/web/components/rules-panel.tsx` |
+| Skill updates API | `apps/web/app/api/skills/updates/route.ts` |
+| Skills page UI (update statuses, actions, i18n) | `apps/web/components/skills-editor.tsx` |
+| Skill update view-model (pure merge/planning/result parsing) | `apps/web/lib/skill-updates.ts` |
+| Skill update view-model tests | `apps/web/test/skill-updates.test.ts` |
+| Skill update API route tests | `apps/web/test/skills-updates-route.test.ts` |
+| Skill update core failure/backup tests | `packages/core/test/skill-updates.test.ts`, `packages/core/test/backup-skill-update.test.ts` |
+| CLI skill command tests | `packages/cli/test/skills.test.ts`, `packages/cli/test/bin-skills.test.ts` |
+| Browser-level Skills update E2E | `e2e/web/skills-update.spec.ts` (+ `e2e/web/harness.ts`) |
+| Electron launch/window/quit smoke | `e2e/desktop/electron-smoke.spec.ts` (+ `e2e/support/`) |
+| Playwright config (web + desktop projects) | `playwright.config.ts` |
 | Refactor docs | `docs/refactor/` |
 
 ---

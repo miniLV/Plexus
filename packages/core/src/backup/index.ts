@@ -64,25 +64,21 @@ function backupFileName(filePath: string): string {
   return `${parsed.name}.${hash}${parsed.ext || ".bak"}`;
 }
 
-function skillBackupName(agentId: AgentId, skillPath: string): string {
+function commandBackupName(agentId: AgentId, commandPath: string): string {
+  return `${agentId}-command-${path.basename(commandPath)}`;
+}
+
+function skillBackupName(label: string, skillPath: string): string {
   const parsed = path.parse(skillPath);
   const hash = crypto
     .createHash("sha256")
     .update(path.resolve(skillPath))
     .digest("hex")
     .slice(0, 8);
-  return `${agentId}-skill-${parsed.name}.${hash}`;
+  return `${label}-skill-${parsed.name}.${hash}`;
 }
 
-export async function snapshotAgentConfigs(opts?: {
-  reason?: string;
-}): Promise<BackupSnapshot> {
-  const { id, dir } = await createSnapshotDir();
-
-  if (opts?.reason) {
-    await fs.writeFile(path.join(dir, "_reason.txt"), opts.reason, "utf8").catch(() => {});
-  }
-
+async function collectAgentEntries(dir: string): Promise<BackupEntry[]> {
   const entries: BackupEntry[] = [];
   for (const agentId of ALL_AGENTS) {
     const caps = AGENT_PATHS[agentId];
@@ -113,6 +109,32 @@ export async function snapshotAgentConfigs(opts?: {
       }
     }
 
+    if (caps.commandsDir && (await pathExists(caps.commandsDir))) {
+      const commandFiles = await listNativeCommandFiles(caps.commandsDir);
+      for (const commandPath of commandFiles) {
+        const backupPath = path.join(dir, commandBackupName(agentId, commandPath));
+        try {
+          const lst = await fs.lstat(commandPath);
+          const wasSymlink = lst.isSymbolicLink();
+          const linkTarget = wasSymlink ? await fs.readlink(commandPath) : undefined;
+          // Always copy resolved bytes (including symlink targets) so restore
+          // is self-contained even when the Plexus command cache was rewritten.
+          const content = await fs.readFile(commandPath);
+          await fs.writeFile(backupPath, content);
+          entries.push({
+            agent: agentId,
+            kind: "file",
+            backupPath,
+            originalPath: commandPath,
+            wasSymlink,
+            linkTarget,
+          });
+        } catch {
+          // best-effort; skip commands we can't read
+        }
+      }
+    }
+
     if (!caps.skills || !(await pathExists(caps.skillsDir))) continue;
     const skillDirs = await listNativeSkillDirs(caps.skillsDir);
     for (const skillDir of skillDirs) {
@@ -135,16 +157,79 @@ export async function snapshotAgentConfigs(opts?: {
       }
     }
   }
+  return entries;
+}
 
+async function writeSnapshotManifest(
+  dir: string,
+  id: string,
+  entries: BackupEntry[],
+): Promise<void> {
   // Write a manifest so a human can interpret a backup dir without grepping.
   await fs.writeFile(
     path.join(dir, "manifest.json"),
     JSON.stringify({ id, createdAt: new Date().toISOString(), entries }, null, 2),
     "utf8",
   );
+}
 
+export async function snapshotAgentConfigs(opts?: {
+  reason?: string;
+}): Promise<BackupSnapshot> {
+  const { id, dir } = await createSnapshotDir();
+
+  if (opts?.reason) {
+    await fs.writeFile(path.join(dir, "_reason.txt"), opts.reason, "utf8").catch(() => {});
+  }
+
+  const entries = await collectAgentEntries(dir);
+  await writeSnapshotManifest(dir, id, entries);
   await pruneOldBackups(KEEP);
   return { dir, id, entries };
+}
+
+/**
+ * Snapshot everything a tracked-skill update is about to touch: every agent's
+ * native MCP config and skill bundles, plus the canonical skill bundle being
+ * replaced (which lives inside `~/.config/plexus/` and is therefore not part of
+ * `snapshotAgentConfigs`).
+ *
+ * Throws when the canonical bundle cannot be copied so callers never write
+ * after a failed backup.
+ */
+export async function snapshotSkillUpdate(opts: {
+  skillId: string;
+  skillDir: string;
+  reason?: string;
+}): Promise<BackupSnapshot> {
+  const { id, dir } = await createSnapshotDir();
+  const reason = opts.reason ?? `update skill ${opts.skillId}`;
+  await fs.writeFile(path.join(dir, "_reason.txt"), reason, "utf8").catch(() => {});
+
+  try {
+    const entries = await collectAgentEntries(dir);
+
+    const backupPath = path.join(dir, skillBackupName("personal", opts.skillDir));
+    const lst = await fs.lstat(opts.skillDir);
+    const wasSymlink = lst.isSymbolicLink();
+    const linkTarget = wasSymlink ? await fs.readlink(opts.skillDir) : undefined;
+    await fs.cp(opts.skillDir, backupPath, { recursive: true, dereference: true });
+    entries.push({
+      agent: null,
+      kind: "directory",
+      backupPath,
+      originalPath: opts.skillDir,
+      wasSymlink,
+      linkTarget,
+    });
+
+    await writeSnapshotManifest(dir, id, entries);
+    await pruneOldBackups(KEEP);
+    return { dir, id, entries };
+  } catch (err) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 async function listNativeSkillDirs(skillsDir: string): Promise<string[]> {
@@ -173,6 +258,37 @@ async function listNativeSkillDirs(skillsDir: string): Promise<string[]> {
     skillDirs.push(fullPath);
   }
   return skillDirs;
+}
+
+/**
+ * List OpenCode command projection files (`~/.config/opencode/commands/*.md`)
+ * without following directory symlinks or reading file contents.
+ */
+async function listNativeCommandFiles(commandsDir: string): Promise<string[]> {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(commandsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const commandFiles: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || !entry.name.endsWith(".md")) continue;
+    const fullPath = path.join(commandsDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      try {
+        const st = await fs.stat(fullPath);
+        if (!st.isFile()) continue;
+      } catch {
+        continue;
+      }
+    } else if (!entry.isFile()) {
+      continue;
+    }
+    commandFiles.push(fullPath);
+  }
+  return commandFiles;
 }
 
 async function pruneOldBackups(keep: number): Promise<void> {

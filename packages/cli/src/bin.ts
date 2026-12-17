@@ -12,7 +12,14 @@ import {
   runShareAll,
   teamStatus,
 } from "plexus-agent-config-core";
-import { findWebDir, parsePortArg, resolveDashboardCommand, startDashboard } from "./start.js";
+import { runSkillsCommand } from "./skills.js";
+import {
+  type StartOptions,
+  findWebDir,
+  parseStartOptions,
+  resolveDashboardCommand,
+  startDashboard,
+} from "./start.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,11 +30,14 @@ ${kleur.bold("Plexus")} – team-shared AI agent config
 
 ${kleur.bold("Usage:")}
   plexus              start the local dashboard (default)
-  plexus start [port] [-p <port>]
+  plexus start [port] [-p <port>] [--dev|--prod] [--host <host>]
   plexus detect       list detected AI agents on this machine
   plexus join <git-url>   subscribe to a team config repo
   plexus pull         refresh the team layer from upstream
   plexus sync [--prefer <agent>]  union Plexus + native config and apply to enabled agents
+  plexus skills check [id] [--json]        check market-installed skills for updates
+  plexus skills update <id> [--force]      update one skill and sync its enabled agents
+  plexus skills update --all [--force]     update every eligible skill
   plexus status       show subscription / sync status
   plexus help         show this help
 `);
@@ -109,7 +119,7 @@ async function cmdStatus(): Promise<void> {
   await cmdDetect();
 }
 
-async function cmdStart(port: number): Promise<void> {
+async function cmdStart(options: StartOptions): Promise<void> {
   await ensureStoreScaffolding();
   const webDir = findWebDir({ dirname: __dirname, cwd: process.cwd() });
   if (!webDir) {
@@ -119,7 +129,10 @@ async function cmdStart(port: number): Promise<void> {
     process.exit(1);
   }
 
-  const spec = resolveDashboardCommand(webDir, port);
+  const spec = resolveDashboardCommand(webDir, options.port, undefined, {
+    mode: options.mode,
+    host: options.host,
+  });
   if (!spec) {
     console.error(
       kleur.red(
@@ -129,13 +142,17 @@ async function cmdStart(port: number): Promise<void> {
     process.exit(1);
   }
 
-  console.log(kleur.cyan(`→ Starting Plexus dashboard on http://localhost:${port}`));
+  console.log(
+    kleur.cyan(
+      `→ Starting Plexus dashboard on http://${options.host ?? "localhost"}:${options.port}`,
+    ),
+  );
   console.log(kleur.dim(`  (mode: ${spec.args[1] === "start" ? "production" : "development"})`));
 
   startDashboard({
     ...spec,
     cwd: webDir,
-    env: { ...process.env, PORT: String(port), PLEXUS_PORT: String(port) },
+    env: { ...process.env, PORT: String(options.port), PLEXUS_PORT: String(options.port) },
   });
 }
 
@@ -153,6 +170,11 @@ async function main(): Promise<void> {
     case "sync":
       await cmdSync(rest);
       return;
+    case "skills": {
+      const code = await runSkillsCommand(rest);
+      if (code !== 0) process.exit(code);
+      return;
+    }
     case "status":
       await cmdStatus();
       return;
@@ -174,11 +196,11 @@ async function main(): Promise<void> {
       return;
     }
     case "start": {
-      await cmdStart(parsePortArg(rest));
+      await cmdStart(parseStartOptions(rest));
       return;
     }
     default: {
-      await cmdStart(parsePortArg(rest));
+      await cmdStart(parseStartOptions(rest));
       return;
     }
   }

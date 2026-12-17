@@ -36,6 +36,17 @@ export async function githubToken(): Promise<string | null> {
   return tokenCache;
 }
 
+/** Error thrown for non-2xx GitHub API responses. Keeps the HTTP status inspectable. */
+export class GitHubApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "GitHubApiError";
+    this.status = status;
+  }
+}
+
 export async function githubGet<T>(path: string, init?: RequestInit): Promise<T> {
   const token = await githubToken();
   const headers: Record<string, string> = {
@@ -48,12 +59,13 @@ export async function githubGet<T>(path: string, init?: RequestInit): Promise<T>
   const res = await fetch(`${GITHUB_API}${path}`, { ...init, headers });
 
   if (res.status === 403) {
-    throw new Error(
+    throw new GitHubApiError(
       "GitHub API rate limit exceeded. Set GITHUB_TOKEN to raise the limit, or try again later.",
+      403,
     );
   }
   if (!res.ok) {
-    throw new Error(`GitHub request failed (${res.status}) for ${path}`);
+    throw new GitHubApiError(`GitHub request failed (${res.status}) for ${path}`, res.status);
   }
   return (await res.json()) as T;
 }

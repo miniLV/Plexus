@@ -1,0 +1,145 @@
+name: desktop artifacts (reusable)
+
+# Build-only reusable helper called by the release orchestrator
+# (.github/workflows/publish-npm.yml). It has no tag or dispatch triggers of
+# its own, so desktop packaging cannot race a separate release run.
+#
+# Signing stays conditional: empty secrets resolve to ad-hoc (macOS) or
+# unsigned (Windows) artifacts so the release stays green until signing
+# credentials are configured. Partial Apple credentials fail loudly by design
+# (see apps/desktop/src/packaging.ts and docs/desktop-release.md).
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build (vX.Y.Z)"
+        required: true
+        type: string
+      version:
+        description: "Package version (X.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22.x"
+  # Keep Electron + electron-builder downloads inside the workspace so they can
+  # be cached across jobs on every OS.
+  electron_config_cache: ${{ github.workspace }}/.cache/electron
+  ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+
+jobs:
+  build:
+    name: package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            platform: mac
+            arch: arm64
+            args: --mac --arm64
+          - name: macos-x64
+            os: macos-15-intel
+            platform: mac
+            arch: x64
+            args: --mac --x64
+          - name: windows-x64
+            os: windows-latest
+            platform: win
+            arch: x64
+            args: --win --x64
+          - name: linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+            args: --linux --x64
+    env:
+      # Signing is conditional. Empty secrets resolve to an ad-hoc (unsigned)
+      # build so the workflow stays green until signing credentials are added.
+      CSC_LINK: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.platform == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_TEAM_ID || '' }}
+      WIN_CSC_LINK: ${{ matrix.platform == 'win' && secrets.WIN_CSC_LINK || '' }}
+      WIN_CSC_KEY_PASSWORD: ${{ matrix.platform == 'win' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      # Electron cache key matches _e2e.yml so the binary is shared; the
+      # electron-builder tools cache is separate so either job can warm it
+      # without overwriting the other cache entry.
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache/electron
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache electron-builder tools
+        uses: actions/cache@v4
+        with:
+          path: .cache/electron-builder
+          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            electron-builder-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The default Windows profile contains junction points such as
+      # "Application Data" that make Next's build glob scan fail with EPERM
+      # during `npm run build` inside `dist:desktop`. Package Windows artifacts
+      # with a clean temp profile.
+      - name: Isolate Windows home for packaging
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $isolatedHome = Join-Path $env:RUNNER_TEMP 'plexus-home'
+          New-Item -ItemType Directory -Force -Path $isolatedHome | Out-Null
+          "USERPROFILE=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "HOME=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Isolated Windows home: $isolatedHome"
+
+      - name: Build and package desktop app
+        run: npm run dist:desktop -- ${{ matrix.args }}
+
+      - name: Verify expected desktop artifacts for this platform
+        run: >-
+          node scripts/release-assets.mjs check-platform
+          --version "${{ inputs.version }}"
+          --platform "${{ matrix.platform }}"
+          --arch "${{ matrix.arch }}"
+          --dir apps/desktop/release
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.deb
+          if-no-files-found: error
+          retention-days: 7

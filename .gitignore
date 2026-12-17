@@ -21,7 +21,10 @@ lib-cov
 # Coverage directory used by tools like istanbul
 coverage
 *.lcov
+# Playwright (browser + Electron E2E) output
 test-results/
+playwright-report/
+blob-report/
 
 # nyc test coverage
 .nyc_output
@@ -83,6 +86,10 @@ out
 packages/*/dist
 apps/*/.next
 apps/*/out
+
+# Desktop packaging output (staged runtime + electron-builder artifacts)
+apps/desktop/.packaging/
+apps/desktop/release/
 
 # Nuxt.js build / generate output
 .nuxt

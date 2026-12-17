@@ -19,12 +19,22 @@ afterAll(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
+/**
+ * Write an executable CLI shim on PATH. Windows resolves commands through
+ * PATHEXT, so the fixture must use `.cmd` there; POSIX needs an executable file
+ * without an extension.
+ */
+async function writeCliShim(name: string): Promise<void> {
+  await fs.mkdir(bin, { recursive: true });
+  const isWindows = process.platform === "win32";
+  const shim = path.join(bin, isWindows ? `${name}.cmd` : name);
+  await fs.writeFile(shim, isWindows ? "@echo off\r\n" : "#!/bin/sh\n", "utf8");
+  if (!isWindows) await fs.chmod(shim, 0o755);
+}
+
 describe("detectAgents", () => {
   it("detects Cursor from an installed CLI even before config files exist", async () => {
-    await fs.mkdir(bin, { recursive: true });
-    const cursorBin = path.join(bin, "cursor");
-    await fs.writeFile(cursorBin, "#!/bin/sh\n", "utf8");
-    await fs.chmod(cursorBin, 0o755);
+    await writeCliShim("cursor");
 
     const cursor = detectAgents().find((agent) => agent.id === "cursor");
 
@@ -53,9 +63,7 @@ describe("detectAgents", () => {
   });
 
   it("detects DeepSeek Harness from the dsh CLI before config files exist", async () => {
-    const dshBin = path.join(bin, "dsh");
-    await fs.writeFile(dshBin, "#!/bin/sh\n", "utf8");
-    await fs.chmod(dshBin, 0o755);
+    await writeCliShim("dsh");
 
     const deepseek = detectAgents().find((agent) => agent.id === "deepseek");
 
@@ -74,9 +82,7 @@ describe("detectAgents", () => {
   });
 
   it("detects OpenCode from the opencode CLI before config files exist", async () => {
-    const opencodeBin = path.join(bin, "opencode");
-    await fs.writeFile(opencodeBin, "#!/bin/sh\n", "utf8");
-    await fs.chmod(opencodeBin, 0o755);
+    await writeCliShim("opencode");
 
     const opencode = detectAgents().find((agent) => agent.id === "opencode");
 

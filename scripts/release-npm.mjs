@@ -31,6 +31,11 @@ import {
   shouldRunPublishDryRun,
   shouldSkipPublish,
 } from "./release-npm-lib.mjs";
+import {
+  VERSIONED_MANIFESTS,
+  findInternalPinMismatches,
+  readWorkspaceVersions,
+} from "./version-files.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_NAME = "plexus-agent-config";
@@ -127,12 +132,13 @@ function assert(condition, message) {
 }
 
 function packageVersions() {
-  return [
-    ["package.json", readJson("package.json").version],
-    ["apps/web/package.json", readJson("apps/web/package.json").version],
-    ["packages/core/package.json", readJson("packages/core/package.json").version],
-    ["packages/cli/package.json", readJson("packages/cli/package.json").version],
-  ];
+  // Published releases include every current workspace (desktop-era tags).
+  // Filter to manifests present in the checked-out tree so local/older-tree
+  // dry-runs report real version mismatches instead of ENOENT.
+  return readWorkspaceVersions(
+    ROOT,
+    VERSIONED_MANIFESTS.filter((manifest) => existsSync(resolve(ROOT, manifest))),
+  );
 }
 
 function checkPreflight(version) {
@@ -147,6 +153,17 @@ function checkPreflight(version) {
   for (const [path, packageVersion] of packageVersions()) {
     assert(packageVersion === version, `${path} is ${packageVersion}, expected ${version}`);
   }
+
+  const pinMismatches = findInternalPinMismatches(ROOT, version, { skipMissingManifests: true });
+  assert(
+    pinMismatches.length === 0,
+    `internal workspace pins are out of sync:\n${pinMismatches
+      .map(
+        (pin) =>
+          `  - ${pin.manifest} ${pin.field}["${pin.dependency}"] is ${pin.actual ?? "<missing>"}, expected ${version}`,
+      )
+      .join("\n")}`,
+  );
 
   const tag = process.env.GITHUB_REF_NAME;
   if (tag?.startsWith("v")) {
@@ -240,14 +257,26 @@ function inspectTarball(tarball, version) {
     'published manifest must include "vendor/**/*" in files',
   );
 
+  // Every compiled CLI module (bin.js, skills.js, any future split) must be
+  // rewritten to the vendored core; a bare import here only fails later when
+  // the installed tarball is executed.
+  const cliDistFiles = listing.filter(
+    (path) => path.startsWith("package/dist/") && path.endsWith(".js"),
+  );
+  assert(cliDistFiles.length > 0, "tarball is missing compiled CLI modules");
+  for (const path of cliDistFiles) {
+    const content = tarText(tarball, path);
+    assert(
+      !content.includes('"plexus-agent-config-core"') &&
+        !content.includes("'plexus-agent-config-core'"),
+      `${path} still imports core as a bare package`,
+    );
+  }
+
   const bin = tarText(tarball, "package/dist/bin.js");
   assert(
     bin.includes("../vendor/plexus-agent-config-core/dist/index.js"),
     "CLI bundle must import vendored core",
-  );
-  assert(
-    !bin.includes('"plexus-agent-config-core"') && !bin.includes("'plexus-agent-config-core'"),
-    "CLI bundle still imports core as a bare package",
   );
 
   assert(!existsSync(resolve(ROOT, "packages/cli/vendor")), "postpack did not clean vendor/");
@@ -258,6 +287,10 @@ function inspectTarball(tarball, version) {
   assert(
     !existsSync(resolve(ROOT, "packages/cli/bin.js.prepack-backup")),
     "postpack did not clean dist/bin.js backup",
+  );
+  assert(
+    !existsSync(resolve(ROOT, "packages/cli/dist.prepack-backup")),
+    "postpack did not clean the dist backup",
   );
 }
 
