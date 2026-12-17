@@ -5,7 +5,7 @@ Cursor, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, and OpenCode.
 
 ## Quick start
 
-Requires Node 20.
+Requires Node.js `^20.19.0` or `>=22.12.0`.
 
 ```bash
 npx -y plexus-agent-config@latest start
@@ -13,11 +13,34 @@ npx -y plexus-agent-config@latest start
 
 Then open `http://localhost:7777`.
 
+## One-click skill updates
+
+Skills installed from the Skill Market can be updated in one place. Open
+**Skills → Market updates**, review upstream changes and local edits, and click
+**Update all**. Plexus snapshots the old version to Backups, replaces the
+canonical copy in `~/.config/plexus/`, and syncs every installed, enabled agent.
+
+![Plexus Skills page with Market updates and Update all](https://raw.githubusercontent.com/miniLV/Plexus/v0.0.20/docs/assets/readme/skill-updates-en.png)
+
+Or from the CLI:
+
+```bash
+plexus skills check
+plexus skills update --all
+```
+
+Local edits are protected unless you confirm them (or pass `--force`). See the
+[Skill Updates section](https://github.com/miniLV/Plexus#skill-updates) for the
+full flow. The desktop app (macOS menu bar / Windows and Linux tray) opens the
+same dashboard and store; installers are on the
+[latest GitHub release](https://github.com/miniLV/Plexus/releases/latest).
+
 ## What it does
 
 - imports existing agent config from your machine
 - keeps a canonical local store under `~/.config/plexus/`
 - syncs rules, MCP servers, and skills back into each tool's native format
+- checks market-installed skills for updates and updates them in one click
 - snapshots native files before writes
 - partial-writes shared config files instead of replacing them wholesale
 
