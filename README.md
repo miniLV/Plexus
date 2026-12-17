@@ -246,39 +246,6 @@ Plexus 把 canonical config 放在 `~/.config/plexus/`：
 
 对于 Cursor、Factory Droid 这类单用途 MCP 文件，Plexus 会优先使用 symlink。对于 `~/.claude.json`、`~/.codex/config.toml`、`~/.gemini/settings.json`、`~/.qwen/settings.json`、`~/.dsh/mcp.json` 和 `~/.config/opencode/opencode.json` 这种共享原生文件，Plexus 只 partial-write MCP section。
 
-## Team Starter Repo
-
-可以直接用 [miniLV/agent-primer](https://github.com/miniLV/agent-primer) 作为第一份团队基线。它包含：
-
-- `rules/global.md`：共享的 agent 行为准则
-- `skills/<id>/SKILL.md`：团队可复用 skills
-- `mcp/servers.yaml`：团队认可的 MCP servers
-
-```bash
-plexus join https://github.com/miniLV/agent-primer.git
-plexus pull
-plexus sync
-```
-
-也可以在 dashboard 里操作：打开 **Team**，点击 **使用 agent-primer**，再点击 **加入**。如果这个 repo 是 private，确保本机 GitHub credential 可用，或者改用 SSH URL：`git@github.com:miniLV/agent-primer.git`。
-
-这条命令会把 `agent-primer` clone 到 `~/.config/plexus/team/`。之后 Plexus 会把它当作 team layer，再叠加你本机的 `~/.config/plexus/personal/`：
-
-```text
-agent-primer repo
-  rules/global.md        -> Plexus Team Rules
-  skills/*/SKILL.md      -> Plexus Team Skills
-  mcp/servers.yaml       -> Plexus Team MCP
-
-local machine
-  ~/.config/plexus/team/     # git clone of agent-primer
-  ~/.config/plexus/personal/ # your overrides, secrets, local paths
-```
-
-举个例子：团队把 `code-review` skill 加进 `agent-primer`，所有成员只需要执行 `plexus pull && plexus sync`，这个 skill 就会进入 Claude Code、Cursor、Codex 等已启用 agent 的 skill 目录。团队把 `github` MCP 留成 optional placeholder；个人需要时，在 Plexus 的 MCP 页面启用它，并在 personal layer 里补自己的 token。
-
-注意：team repo 里的 MCP 如果依赖个人 token、本机路径或数据库连接，应该先保持 placeholder / optional，再由个人在 `~/.config/plexus/personal/` 里覆盖或补全。
-
 ## Skill Market
 
 打开 **Skill Market**，可以浏览来自 GitHub 社区的 Agent Skills，按星标排行，并支持自由搜索和翻页（最多 5 页）。点一个技能的 **Install**，Plexus 会：
