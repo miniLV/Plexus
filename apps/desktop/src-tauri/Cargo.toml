@@ -1,6 +1,6 @@
 [package]
 name = "plexus"
-version = "0.0.22"
+version = "0.0.23"
 description = "Tauri desktop shell for the Plexus local dashboard"
 authors = ["Plexus contributors <miniLV@users.noreply.github.com>"]
 edition = "2021"

@@ -1,6 +1,6 @@
 {
   "name": "plexus-agent-config-desktop",
-  "version": "0.0.22",
+  "version": "0.0.23",
   "private": true,
   "description": "Tauri desktop shell staging and packaging for the Plexus local dashboard.",
   "type": "module",
