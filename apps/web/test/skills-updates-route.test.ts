@@ -206,6 +206,35 @@ describe("POST /api/skills/updates validation", () => {
     expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
     expect(coreMock.applySkillUpdates).not.toHaveBeenCalled();
   });
+
+  it("rejects malformed forceIds before calling core", async () => {
+    for (const forceIds of ["edited-skill", [1], [""], ["   "], [null]]) {
+      const response = await POST(postRequest({ all: true, forceIds }));
+
+      expect(response.status).toBe(400);
+      expect(await readJson(response)).toEqual({
+        error: "forceIds must be an array of non-empty skill ids",
+      });
+    }
+    expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
+    expect(coreMock.applySkillUpdates).not.toHaveBeenCalled();
+  });
+
+  it("rejects forceIds without all: true", async () => {
+    for (const body of [
+      { id: "demo-skill", forceIds: ["demo-skill"] },
+      { forceIds: ["demo-skill"] },
+    ]) {
+      const response = await POST(postRequest(body));
+
+      expect(response.status).toBe(400);
+      expect(await readJson(response)).toEqual({
+        error: "forceIds is only valid with all: true",
+      });
+    }
+    expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
+    expect(coreMock.applySkillUpdates).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/skills/updates single update", () => {
@@ -297,19 +326,34 @@ describe("POST /api/skills/updates update all", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(result);
-    expect(coreMock.applySkillUpdates).toHaveBeenCalledWith({ force: false });
+    expect(coreMock.applySkillUpdates).toHaveBeenCalledWith({ forceIds: [] });
     expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
   });
 
-  it("passes force: true through to the batch update", async () => {
+  it("passes explicit forceIds through to the batch update", async () => {
     const result = { ok: true, updated: 1, unchanged: 0, failed: 0, results: [], skipped: [] };
     coreMock.applySkillUpdates.mockResolvedValue(result);
 
-    const response = await POST(postRequest({ all: true, force: true }));
+    const response = await POST(
+      postRequest({ all: true, forceIds: [" edited-skill ", "edited-skill", "fresh-skill"] }),
+    );
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(result);
-    expect(coreMock.applySkillUpdates).toHaveBeenCalledWith({ force: true });
+    expect(coreMock.applySkillUpdates).toHaveBeenCalledWith({
+      forceIds: ["edited-skill", "fresh-skill"],
+    });
+  });
+
+  it("rejects blanket force on the batch update", async () => {
+    const response = await POST(postRequest({ all: true, force: true }));
+
+    expect(response.status).toBe(400);
+    expect(await readJson(response)).toMatchObject({
+      error: expect.stringMatching(/forceIds|single skill/i),
+    });
+    expect(coreMock.applySkillUpdates).not.toHaveBeenCalled();
+    expect(coreMock.applySkillUpdate).not.toHaveBeenCalled();
   });
 
   it("returns 500 when the batch update throws", async () => {

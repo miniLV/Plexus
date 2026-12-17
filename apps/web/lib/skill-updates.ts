@@ -51,8 +51,6 @@ export interface SkillUpdateRowView {
   error?: string;
   installedCommit?: string;
   upstreamCommit?: string;
-  upstreamRef?: string;
-  sourceRepo?: string;
 }
 
 export interface SkillUpdateSummary {
@@ -122,8 +120,6 @@ function rowFromCheck(row: SkillUpdateRowInput, check: SkillUpdateCheck): SkillU
   const shared = {
     installedCommit: check.installedCommit,
     upstreamCommit: check.upstreamCommit,
-    upstreamRef: check.upstreamRef,
-    sourceRepo: check.source?.repo,
   };
 
   if (!check.tracked || check.status === "no-source") {
@@ -311,9 +307,10 @@ export type UpdateAllPlan =
  * Decide what the "Update all" click should send.
  *
  * Update all covers every row that has an upstream update or local edits. If
- * any eligible row is locally modified, `force` is required and
- * `confirmationIds` lists exactly the skills whose local changes will be
- * replaced, so the caller can ask for an explicit confirmation first.
+ * any eligible row is locally modified, `confirmationIds` lists exactly the
+ * skills whose local changes may be replaced, so the caller can ask for an
+ * explicit confirmation first and send that allowlist as `forceIds`. A clean
+ * skill that becomes modified after the check is never force-overwritten.
  */
 export function planUpdateAll(summary: SkillUpdateSummary): UpdateAllPlan {
   if (summary.updateAllIds.length === 0) {

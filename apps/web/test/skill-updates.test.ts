@@ -93,8 +93,6 @@ describe("buildSkillUpdateView", () => {
       requiresConfirmation: false,
       installedCommit: "1111111111111111111111111111111111111111",
       upstreamCommit: "2222222222222222222222222222222222222222",
-      upstreamRef: "main",
-      sourceRepo: "acme/demo",
     });
     expect(view.byId.edited).toMatchObject({
       status: "modified",

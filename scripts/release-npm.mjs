@@ -132,8 +132,9 @@ function assert(condition, message) {
 }
 
 function packageVersions() {
-  // Manual dispatch can verify an older tag that predates a workspace (such as
-  // apps/desktop); verify the manifests that exist in the checked-out tree.
+  // Published releases include every current workspace (desktop-era tags).
+  // Filter to manifests present in the checked-out tree so local/older-tree
+  // dry-runs report real version mismatches instead of ENOENT.
   return readWorkspaceVersions(
     ROOT,
     VERSIONED_MANIFESTS.filter((manifest) => existsSync(resolve(ROOT, manifest))),

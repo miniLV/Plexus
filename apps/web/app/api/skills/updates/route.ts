@@ -54,7 +54,8 @@ export async function GET(req: Request) {
 /**
  * POST /api/skills/updates
  * Body: { id: string, force?: boolean } → update one skill
- *    or { all: true, force?: boolean }  → update every eligible skill
+ *    or { all: true, forceIds?: string[] } → update every eligible skill,
+ *       force-overwriting only the skills whose local edits the user confirmed
  */
 export async function POST(req: Request) {
   try {
@@ -66,6 +67,7 @@ export async function POST(req: Request) {
       id?: unknown;
       all?: unknown;
       force?: unknown;
+      forceIds?: unknown;
     };
 
     if (body.force !== undefined && typeof body.force !== "boolean") {
@@ -73,12 +75,30 @@ export async function POST(req: Request) {
     }
     const force = body.force === true;
 
+    let forceIds: string[] = [];
+    const hasForceIds = body.forceIds !== undefined;
+    if (hasForceIds) {
+      if (
+        !Array.isArray(body.forceIds) ||
+        body.forceIds.some((value) => typeof value !== "string" || value.trim().length === 0)
+      ) {
+        return NextResponse.json(
+          { error: "forceIds must be an array of non-empty skill ids" },
+          { status: 400 },
+        );
+      }
+      forceIds = Array.from(new Set(body.forceIds.map((value) => value.trim())));
+    }
+
     const hasId = typeof body.id === "string" && body.id.trim().length > 0;
     if (body.id !== undefined && !hasId) {
       return NextResponse.json({ error: "id must be a non-empty string" }, { status: 400 });
     }
     if (hasId && body.all === true) {
       return NextResponse.json({ error: "Pass either id or all: true, not both" }, { status: 400 });
+    }
+    if (hasForceIds && !(body.all === true && !hasId)) {
+      return NextResponse.json({ error: "forceIds is only valid with all: true" }, { status: 400 });
     }
 
     if (hasId) {
@@ -91,8 +111,19 @@ export async function POST(req: Request) {
     if (body.all !== true) {
       return NextResponse.json({ error: "Provide a skill id or all: true" }, { status: 400 });
     }
+    if (force) {
+      // Blanket force would let a stale check overwrite a clean skill that was
+      // edited after the check. The browser path lists confirmed skills in
+      // `forceIds`; per-skill `{ id, force: true }` remains available.
+      return NextResponse.json(
+        {
+          error: "force is only allowed for a single skill; use forceIds to list confirmed skills",
+        },
+        { status: 400 },
+      );
+    }
 
-    const result = await applySkillUpdates({ force });
+    const result = await applySkillUpdates({ forceIds });
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });

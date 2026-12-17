@@ -11,10 +11,8 @@ import {
 } from "./processes.js";
 
 export interface NextServerHandle {
-  port: number;
   baseUrl: string;
   stop(): Promise<void>;
-  readLogs(): string;
 }
 
 function resolveNextBin(repoRoot: string): string {
@@ -111,5 +109,5 @@ export async function startNextServer(
     throw new Error(`${(error as Error).message}\n--- next start output ---\n${logs.slice(-4000)}`);
   }
 
-  return { port, baseUrl, stop, readLogs: () => logs };
+  return { baseUrl, stop };
 }

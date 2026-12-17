@@ -426,7 +426,9 @@ describe("runSkillsCommand update", () => {
     expect(text).toContain("claude-code");
     expect(text).toContain("codex");
     expect(text).toContain("nope");
-    expect(text).toMatch(/1 updated|0 updated/);
+    // The sync-failed entry still counts as failed (not updated), while
+    // other-skill is unchanged.
+    expect(text).toContain("Summary: 0 updated, 1 unchanged, 1 failed, 0 skipped.");
   });
 
   it("emits the raw result as JSON for failed and sync-failed updates", async () => {

@@ -279,7 +279,7 @@ test.describe("Skills update flow (browser)", () => {
     const mock = await installUpdatesMock(page, {
       checks,
       onPost: (body, state) => {
-        if (body.all === true && body.force === true) {
+        if (body.all === true && Array.isArray(body.forceIds)) {
           state.replaceCheck("fresh-skill", {
             status: "up-to-date",
             localModified: false,
@@ -331,7 +331,9 @@ test.describe("Skills update flow (browser)", () => {
     expect(dialogs.messages[0]).toContain("Local modifications will be overwritten in:");
     expect(dialogs.messages[0]).toContain("Edited Skill (edited-skill)");
     expect(dialogs.actions).toEqual(["accept"]);
-    expect(mock.posts).toEqual([{ all: true, force: true }]);
+    // Only the skill whose local edits the dialog named is force-overwritten;
+    // the clean skill (`fresh-skill`) is deliberately absent from forceIds.
+    expect(mock.posts).toEqual([{ all: true, forceIds: ["edited-skill"] }]);
     await expect(
       skillRow(page, "Fresh Skill").getByText("Up to date", { exact: true }),
     ).toBeVisible();
@@ -339,6 +341,86 @@ test.describe("Skills update flow (browser)", () => {
       skillRow(page, "Edited Skill").getByText("Up to date", { exact: true }),
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Update all", exact: true })).toBeDisabled();
+  });
+
+  test("does not overwrite a clean skill that becomes modified after the check", async ({
+    page,
+  }) => {
+    const checks = await harness!.seed([FRESH, EDITED, CURRENT, MANUAL]);
+    const dialogs = recordDialogs(page, ["accept"]);
+    const mock = await installUpdatesMock(page, {
+      checks,
+      onPost: (body, state) => {
+        if (body.all === true && Array.isArray(body.forceIds)) {
+          // Confirming "Update all" only confirms the locally modified rows the
+          // dialog named. If a row that looked clean at check time is now
+          // modified, it must not appear in forceIds and the server skips it.
+          if (body.forceIds.includes("fresh-skill")) {
+            return { status: 400, body: { error: "fresh-skill was not confirmed" } };
+          }
+          state.replaceCheck("fresh-skill", {
+            status: "modified",
+            localModified: true,
+            updateAvailable: true,
+            installedCommit: C1,
+            upstreamCommit: C2,
+          });
+          state.replaceCheck("edited-skill", {
+            status: "up-to-date",
+            localModified: false,
+            updateAvailable: false,
+            installedCommit: C2,
+            upstreamCommit: C2,
+          });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              updated: 1,
+              unchanged: 0,
+              failed: 0,
+              results: [{ ok: true, id: "edited-skill", updated: true, commit: C2 }],
+              skipped: [
+                {
+                  id: "fresh-skill",
+                  name: "Fresh Skill",
+                  reason: "local-modified",
+                  message: 'Skill "fresh-skill" has local modifications and was not overwritten.',
+                },
+                {
+                  id: "manual-skill",
+                  name: "Manual Skill",
+                  reason: "no-source",
+                  message: "untracked",
+                },
+              ],
+            },
+          };
+        }
+        return { status: 400, body: { error: `Unexpected POST ${JSON.stringify(body)}` } };
+      },
+    });
+
+    await openSkillsPage(page, harness!.baseUrl);
+    await page.getByRole("button", { name: "Update all (2)" }).click();
+
+    await expect(feedbackOutput(page)).toContainText(
+      "Updated 1 skill · 0 up to date · 1 skipped (local modifications) · 1 untracked skipped.",
+    );
+    await expect(feedbackOutput(page)).toContainText("Fresh Skill — skipped (local modifications)");
+    expect(dialogs.messages).toHaveLength(1);
+    expect(dialogs.messages[0]).not.toContain("Fresh Skill");
+    expect(dialogs.messages[0]).toContain("Edited Skill (edited-skill)");
+    expect(dialogs.actions).toEqual(["accept"]);
+    expect(mock.posts).toEqual([{ all: true, forceIds: ["edited-skill"] }]);
+    // The row that changed after the check is reported as locally modified and
+    // remains protected rather than being silently overwritten.
+    await expect(
+      skillRow(page, "Fresh Skill").getByText("Local modified", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      skillRow(page, "Edited Skill").getByText("Up to date", { exact: true }),
+    ).toBeVisible();
   });
 
   test("shows a check-failure banner and retries the update check", async ({ page }) => {

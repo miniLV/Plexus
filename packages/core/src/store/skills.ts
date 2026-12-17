@@ -9,7 +9,7 @@ import type {
   SkillSidecar,
   SkillSourceMetadata,
 } from "../types.js";
-import { ensureDir, pathExists } from "./fs-utils.js";
+import { ensureDir, pathExists, safeRemove } from "./fs-utils.js";
 import { ALL_AGENTS, PLEXUS_PATHS } from "./paths.js";
 import { ensureStoreScaffolding, layerRoot } from "./scaffolding.js";
 
@@ -395,7 +395,7 @@ export async function stageSkillBundle(
     });
     return { dir, fingerprint, source: completeSource };
   } catch (err) {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await safeRemove(dir).catch(() => undefined);
     throw err;
   }
 }
@@ -406,7 +406,9 @@ async function moveDirectory(from: string, to: string): Promise<void> {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
     await fs.cp(from, to, { recursive: true });
-    await fs.rm(from, { recursive: true, force: true });
+    // `from` may be a symlink (for example a symlinked canonical bundle being
+    // replaced), so never let recursive removal follow it.
+    await safeRemove(from);
   }
 }
 
@@ -439,7 +441,7 @@ export async function commitStagedSkillBundle(
     try {
       await moveDirectory(target, oldDir);
     } catch (err) {
-      await fs.rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
+      await safeRemove(stagedDir).catch(() => undefined);
       throw err;
     }
   }
@@ -450,20 +452,20 @@ export async function commitStagedSkillBundle(
     if (hadOld) {
       await moveDirectory(oldDir, target).catch(() => undefined);
     }
-    await fs.rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
+    await safeRemove(stagedDir).catch(() => undefined);
     throw err;
   }
 
   if (hadOld) {
-    await fs.rm(oldDir, { recursive: true, force: true }).catch(() => undefined);
+    // `oldDir` is the previous canonical bundle; if it was a symlink, only the
+    // link is removed and its target is left untouched.
+    await safeRemove(oldDir).catch(() => undefined);
   }
 }
 
 export async function deleteSkill(layer: ConfigLayer, skillId: string): Promise<void> {
   const dir = path.join(skillsRoot(layer), skillId);
-  if (await pathExists(dir)) {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  await safeRemove(dir);
 }
 
 export async function readAllSkills(): Promise<SkillDef[]> {

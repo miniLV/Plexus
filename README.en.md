@@ -295,8 +295,10 @@ Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, and OpenCode.
 </p>
 
 Already-installed skills show **Installed**. Repos that are not single-skill
-(no `SKILL.md`, or multiple skills) are rejected with a clear message rather
-than writing broken config.
+(no `SKILL.md`, multiple skills, or a `SKILL.md` without usable YAML frontmatter
+and a non-empty `name`) are rejected with a clear message rather than writing
+broken config. Install also rejects bundles whose selected `SKILL.md` or sibling
+resources resolve outside the downloaded repository through symlinks.
 
 After install, check upstream updates from the **Market updates** panel on the dashboard's **Skills** page, or with `plexus skills check` / `plexus skills update`; see Skill Updates below for the full flow.
 
@@ -314,14 +316,14 @@ Skills installed from the **Skill Market** record their GitHub source, so Plexus
   - Native-only and manual skills have no market source; normal sync still handles store ↔ native projection.
   - `plexus skills check` scans the personal store only, so team and native-only rows do not appear in CLI output.
 
-Checks compare the installed commit with the commit currently resolved for the recorded ref (or the repo default branch when no ref was recorded), and compare the current bundle with the bundle fingerprint recorded at install time. Statuses are **Update available** (upstream has a new commit; a missing recorded commit also counts), **Local modified** (local files differ from the recorded fingerprint, even if upstream did not change), **Up to date**, **Untracked**, and **Check failed** (deleted or renamed repo, missing ref, GitHub rate limit, invalid recorded source path, etc.; a failed check reports the error and writes nothing).
+Checks compare the installed commit with the commit currently resolved for the recorded ref (or the repo default branch when no ref was recorded), and compare the current bundle with the bundle fingerprint recorded at install time. If an install could not record a commit (for example a transient GitHub API failure), the check downloads and validates that upstream revision and compares its staged bundle fingerprint instead of assuming an update exists; an unchanged clean skill is reported as **Up to date**, and a different upstream bundle is reported as **Update available**. Statuses are **Update available**, **Local modified** (local files differ from the recorded fingerprint, even if upstream did not change), **Up to date**, **Untracked**, and **Check failed** (deleted or renamed repo, missing ref, GitHub rate limit, invalid recorded source path, etc.; a failed check reports the error and writes nothing).
 
 ### Local-edit protection and force updates
 
 Plexus never silently overwrites edits in your personal store:
 
 - Locally modified skills (when the check succeeds): `plexus skills update <id>` refuses and suggests `--force`; `plexus skills update --all` skips them unless `--force` is passed explicitly. In the dashboard these rows show **Local modified** and require clicking **Update…** (when upstream also moved) or **Reset…** (when upstream did not move) and confirming; the single-skill confirmation names the skill and says whether upstream also changed. If **Update all** could overwrite local edits, it asks for confirmation first and lists every affected skill.
-- With `--force` / after confirming in the dashboard, local edits are replaced by the upstream version. Even when upstream has no new commit, forcing a locally modified skill resets it to the current upstream copy.
+- With `--force` / after confirming in the dashboard, local edits are replaced by the upstream version. Even when upstream has no new commit, forcing a locally modified skill resets it to the current upstream copy. In the browser path, **Update all** only force-overwrites the specific locally modified skills named in its confirmation dialog; a skill that looked clean at check time but was edited afterwards is still skipped as locally modified. The CLI keeps `plexus skills update --all --force` as an explicit escape hatch.
 - A skill with an upstream update and no local edits can be updated directly.
 
 ### What an update does
@@ -416,7 +418,7 @@ npm run dist:desktop -- --mac --arm64 --dir   # unpacked .app for local smoke te
 - The desktop app is a shell around the existing dashboard; there is no separate compact menu bar panel yet (tracked as a follow-up).
 - There is no launch-at-login / auto-launch and no built-in auto-update; upgrade by installing a newer release artifact.
 - Project-level skill workspaces are not part of this release; Plexus still manages user-level config only (project-scoped MCP files are not supported either).
-- Windows support in Plexus core remains best-effort; the macOS arm64 packaged app was smoke-tested locally (launch/routes/exit; tray and single-instance interaction remain on the manual checklist), while the macOS x64, Windows, and Linux packaged artifacts are built by the release matrix but have not been manually smoke-tested end to end on those platforms yet. See the manual smoke checklist in [docs/desktop-release.md](./docs/desktop-release.md).
+- Windows support in Plexus core remains best-effort; the macOS arm64 packaged app was smoke-tested locally (launch/routes/exit; single-instance lock is also covered by the automated Electron smoke against the development build, while tray interaction remains on the manual checklist), while the macOS x64, Windows, and Linux packaged artifacts are built by the release matrix but have not been manually smoke-tested end to end on those platforms yet. See the manual smoke checklist in [docs/desktop-release.md](./docs/desktop-release.md).
 - On hosts without tray support the tray icon may not appear; signing / notarization depends on secrets, so builds are currently ad-hoc / unsigned.
 
 ## CLI

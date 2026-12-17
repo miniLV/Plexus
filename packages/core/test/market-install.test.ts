@@ -48,13 +48,23 @@ const SKILL_MD = [
   "",
 ].join("\n");
 
-async function makeTarball(files: Record<string, string>, topDir: string): Promise<Buffer> {
+async function makeTarball(
+  files: Record<string, string>,
+  topDir: string,
+  symlinks: Record<string, string> = {},
+): Promise<Buffer> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-market-fixture-"));
   try {
     for (const [rel, content] of Object.entries(files)) {
       const full = path.join(root, topDir, rel);
       await fs.mkdir(path.dirname(full), { recursive: true });
       await fs.writeFile(full, content, "utf8");
+    }
+    for (const [rel, target] of Object.entries(symlinks)) {
+      const linkPath = path.join(root, topDir, rel);
+      await fs.mkdir(path.dirname(linkPath), { recursive: true });
+      const targetStat = await fs.stat(target).catch(() => undefined);
+      await fs.symlink(target, linkPath, targetStat?.isDirectory() ? "dir" : "file");
     }
     const tarPath = path.join(root, "fixture.tar.gz");
     await exec("tar", ["-czf", tarPath, "-C", root, topDir]);
@@ -190,5 +200,69 @@ describe("market install provenance", () => {
         "https://codeload.github.com/acme/root-skill/tar.gz/main",
       ]),
     );
+  });
+
+  it("rejects a SKILL.md without usable frontmatter, matching update validation", async () => {
+    const cases = [
+      { content: "# Not a valid skill\n", pattern: /frontmatter/i },
+      { content: "---\ndescription: Missing name\n---\n# Body\n", pattern: /name/i },
+    ];
+    for (const [index, testCase] of cases.entries()) {
+      const repo = `acme/invalid-skill-${index}`;
+      const tarball = await makeTarball({ "SKILL.md": testCase.content }, `invalid-${index}-main`);
+      mockGitHub({ repo, tarball });
+
+      const result = await installMarketSkill(repo);
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/invalid/i);
+      expect(result.error).toMatch(testCase.pattern);
+      await expect(
+        fs.access(path.join(PLEXUS_PATHS.personal, "skills", `invalid-skill-${index}`)),
+      ).rejects.toThrow();
+    }
+  });
+
+  it("rejects a selected SKILL.md symlink that points outside the extracted repo", async () => {
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-market-outside-"));
+    try {
+      const outsideSkill = path.join(outsideRoot, "SKILL.md");
+      await fs.writeFile(outsideSkill, SKILL_MD, "utf8");
+      const tarball = await makeTarball({ "README.md": "# repo\n" }, "linked-skill-main", {
+        "SKILL.md": outsideSkill,
+      });
+      mockGitHub({ repo: "acme/linked-skill", tarball });
+
+      const result = await installMarketSkill("acme/linked-skill");
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/regular|outside|escape|symlink/i);
+      await expect(
+        fs.access(path.join(PLEXUS_PATHS.personal, "skills", "linked-skill")),
+      ).rejects.toThrow();
+    } finally {
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects sibling resources whose symlink escapes the extracted repository", async () => {
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-market-outside-"));
+    try {
+      await fs.writeFile(path.join(outsideRoot, "secret.txt"), "outside content", "utf8");
+      const tarball = await makeTarball({ "SKILL.md": SKILL_MD }, "escape-skill-main", {
+        references: outsideRoot,
+      });
+      mockGitHub({ repo: "acme/escape-skill", tarball });
+
+      const result = await installMarketSkill("acme/escape-skill");
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/outside the downloaded repository|escape|symlink/i);
+      await expect(
+        fs.access(path.join(PLEXUS_PATHS.personal, "skills", "escape-skill")),
+      ).rejects.toThrow();
+    } finally {
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+    }
   });
 });

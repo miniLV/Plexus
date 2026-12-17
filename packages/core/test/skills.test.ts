@@ -5,7 +5,8 @@ import YAML from "yaml";
 import { setupSandbox } from "./_setup.js";
 
 const sandbox = await setupSandbox("skills");
-const { readSkills, writeSkill } = await import("../src/store/skills.js");
+const { commitStagedSkillBundle, deleteSkill, readSkills, stageSkillBundle, writeSkill } =
+  await import("../src/store/skills.js");
 const { removeSkillEverywhere } = await import("../src/effective/index.js");
 const { runSync } = await import("../src/sync/index.js");
 const { AGENT_PATHS, ALL_AGENTS, PLEXUS_PATHS } = await import("../src/store/paths.js");
@@ -226,5 +227,90 @@ describe("Skill store markdown normalization", () => {
     expect(result.ok).toBe(true);
     expect((await readSkills("personal")).map((skill) => skill.id)).not.toContain("native-only");
     await expect(fs.lstat(nativeDir)).rejects.toThrow();
+  });
+});
+
+describe("symlink-safe canonical bundle removal", () => {
+  async function seedExternalBundle(name: string): Promise<string> {
+    const dir = path.join(sandbox.home, "external-skills", name);
+    await fs.mkdir(path.join(dir, "scripts"), { recursive: true });
+    await fs.writeFile(
+      path.join(dir, "SKILL.md"),
+      ["---", `name: ${name}`, `description: ${name} skill`, "---", `# ${name}`, ""].join("\n"),
+      "utf8",
+    );
+    await fs.writeFile(path.join(dir, "keep.txt"), `${name} must survive`, "utf8");
+    return dir;
+  }
+
+  it("deletes a dangling canonical symlink instead of leaving it behind", async () => {
+    const linkDir = path.join(PLEXUS_PATHS.personal, "skills", "dangling");
+    await fs.mkdir(path.dirname(linkDir), { recursive: true });
+    await fs.symlink(path.join(sandbox.home, "external-skills", "does-not-exist"), linkDir, "dir");
+
+    await deleteSkill("personal", "dangling");
+
+    await expect(fs.lstat(linkDir)).rejects.toThrow();
+  });
+
+  it("removes a symlinked canonical bundle without touching the external bundle", async () => {
+    const externalDir = await seedExternalBundle("linked");
+    const linkDir = path.join(PLEXUS_PATHS.personal, "skills", "linked");
+    await fs.mkdir(path.dirname(linkDir), { recursive: true });
+    await fs.symlink(externalDir, linkDir, "dir");
+
+    await deleteSkill("personal", "linked");
+
+    await expect(fs.lstat(linkDir)).rejects.toThrow();
+    await expect(fs.readFile(path.join(externalDir, "keep.txt"), "utf8")).resolves.toBe(
+      "linked must survive",
+    );
+  });
+
+  it("swaps a symlinked canonical bundle during commit without deleting its target", async () => {
+    const externalDir = await seedExternalBundle("linked-commit");
+    const targetDir = path.join(PLEXUS_PATHS.personal, "skills", "linked-commit");
+    await fs.mkdir(path.dirname(targetDir), { recursive: true });
+    await fs.symlink(externalDir, targetDir, "dir");
+
+    const sourceDir = path.join(sandbox.home, "external-skills", "staged-source");
+    await fs.mkdir(sourceDir, { recursive: true });
+    await fs.writeFile(path.join(sourceDir, "scripts.mjs"), "console.log('new');\n", "utf8");
+    const staged = await stageSkillBundle(
+      {
+        id: "linked-commit",
+        name: "Linked Commit",
+        description: "Staged replacement",
+        body: "# Linked Commit\n\nNew instructions.\n",
+        frontmatter: { name: "Linked Commit", description: "Staged replacement" },
+        layer: "personal",
+        enabledAgents: [...ALL_AGENTS],
+      },
+      sourceDir,
+      {
+        provider: "github",
+        repo: "acme/linked-commit",
+        ref: "main",
+        commit: "a".repeat(40),
+        path: "SKILL.md",
+        installedAt: "2026-12-17T00:00:00.000Z",
+      },
+    );
+
+    await commitStagedSkillBundle("personal", "linked-commit", staged.dir);
+
+    const targetStat = await fs.lstat(targetDir);
+    expect(targetStat.isSymbolicLink()).toBe(false);
+    expect(targetStat.isDirectory()).toBe(true);
+    await expect(fs.readFile(path.join(targetDir, "SKILL.md"), "utf8")).resolves.toContain(
+      "New instructions.",
+    );
+    // The symlink target and its contents are untouched.
+    await expect(fs.readFile(path.join(externalDir, "keep.txt"), "utf8")).resolves.toBe(
+      "linked-commit must survive",
+    );
+    await expect(fs.readFile(path.join(externalDir, "SKILL.md"), "utf8")).resolves.toContain(
+      "# linked-commit",
+    );
   });
 });

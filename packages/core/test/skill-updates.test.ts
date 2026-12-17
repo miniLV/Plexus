@@ -86,13 +86,23 @@ const V2_FILES: Record<string, string> = {
 let tarballV1: Buffer;
 let tarballV2: Buffer;
 
-async function makeTarball(files: Record<string, string>, topDir: string): Promise<Buffer> {
+async function makeTarball(
+  files: Record<string, string>,
+  topDir: string,
+  symlinks: Record<string, string> = {},
+): Promise<Buffer> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-update-fixture-"));
   try {
     for (const [rel, content] of Object.entries(files)) {
       const full = path.join(root, topDir, rel);
       await fs.mkdir(path.dirname(full), { recursive: true });
       await fs.writeFile(full, content, "utf8");
+    }
+    for (const [rel, target] of Object.entries(symlinks)) {
+      const linkPath = path.join(root, topDir, rel);
+      await fs.mkdir(path.dirname(linkPath), { recursive: true });
+      const targetStat = await fs.stat(target).catch(() => undefined);
+      await fs.symlink(target, linkPath, targetStat?.isDirectory() ? "dir" : "file");
     }
     const tarPath = path.join(root, "fixture.tar.gz");
     await exec("tar", ["-czf", tarPath, "-C", root, topDir]);
@@ -834,6 +844,39 @@ describe("applying a skill update", () => {
     sidecar = await readSkillSidecar("personal", SKILL_ID);
     expect(sidecar?.source?.commit).toBe(C2);
   });
+
+  it("reports a clean skill with no commit metadata as up to date when upstream content matches", async () => {
+    state.commitStatus = 404; // install's best-effort commit lookup fails
+    await installDemoSkill();
+    const sidecar = await readSkillSidecar("personal", SKILL_ID);
+    expect(sidecar?.source?.commit).toBeUndefined();
+    const v1Fingerprint = sidecar?.source?.fingerprint;
+
+    state.commitStatus = 200;
+    const check = await checkSkillUpdate(SKILL_ID);
+
+    expect(check).toMatchObject({
+      status: "up-to-date",
+      tracked: true,
+      localModified: false,
+      updateAvailable: false,
+      installedCommit: undefined,
+      upstreamCommit: C1,
+    });
+    // Upstream content had to be inspected because no commit was recorded.
+    expect(fetchCalls).toContain(`https://codeload.github.com/${REPO}/tar.gz/${C1}`);
+
+    const backupsBefore = await snapshotDirs();
+    const result = await applySkillUpdate({ id: SKILL_ID });
+
+    expect(result).toMatchObject({ ok: true, updated: false, commit: undefined });
+    expect(result.backup).toBeUndefined();
+    expect(await snapshotDirs()).toEqual(backupsBefore);
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Version one instructions.",
+    );
+    expect((await readSkillSidecar("personal", SKILL_ID))?.source?.fingerprint).toBe(v1Fingerprint);
+  });
 });
 
 describe("skill update errors are non-destructive", () => {
@@ -949,6 +992,67 @@ describe("skill update errors are non-destructive", () => {
     const pathless = await applySkillUpdate({ id: "pathless-skill" });
     expect(pathless).toMatchObject({ ok: false, code: "invalid-source" });
     expect(pathless.error).toMatch(/no recorded source path/i);
+  });
+
+  it("refuses an upstream SKILL.md that escapes through a symlinked parent directory", async () => {
+    await installDemoSkill();
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-outside-parent-"));
+    try {
+      const outsideSkillDir = path.join(outsideRoot, "demo");
+      await fs.mkdir(outsideSkillDir, { recursive: true });
+      await fs.writeFile(
+        path.join(outsideSkillDir, "SKILL.md"),
+        SKILL_MD_V2.replace("Version two instructions.", "Escaped instructions."),
+        "utf8",
+      );
+      // `skills` is a symlink to a directory outside the extracted repository,
+      // so the recorded `skills/demo/SKILL.md` resolves outside the tree.
+      const escapeTarball = await makeTarball({ "README.md": "# repo\n" }, "demo-skill-main", {
+        skills: outsideRoot,
+      });
+      state.commit = C2;
+      state.tarballs.set(C2, escapeTarball);
+      state.defaultTarball = escapeTarball;
+      const backupsBefore = await listBackups();
+
+      const result = await applySkillUpdate({ id: SKILL_ID });
+
+      expect(result).toMatchObject({ ok: false, updated: false, code: "invalid-source" });
+      expect(result.error).toMatch(/outside the downloaded repository/i);
+      expect((await listBackups()).length).toBe(backupsBefore.length);
+      await expectCanonicalAndAgentsAtV1();
+      await expect(fs.readFile(path.join(outsideSkillDir, "SKILL.md"), "utf8")).resolves.toContain(
+        "Escaped instructions.",
+      );
+    } finally {
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses an upstream bundle whose sibling resource symlink escapes the repository", async () => {
+    await installDemoSkill();
+    const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), "plexus-outside-resource-"));
+    try {
+      await fs.writeFile(path.join(outsideRoot, "secret.txt"), "outside", "utf8");
+      const escapeTarball = await makeTarball(
+        { "skills/demo/SKILL.md": SKILL_MD_V2 },
+        "demo-skill-main",
+        { "skills/demo/references": outsideRoot },
+      );
+      state.commit = C2;
+      state.tarballs.set(C2, escapeTarball);
+      state.defaultTarball = escapeTarball;
+      const backupsBefore = await listBackups();
+
+      const result = await applySkillUpdate({ id: SKILL_ID });
+
+      expect(result).toMatchObject({ ok: false, updated: false, code: "invalid-source" });
+      expect(result.error).toMatch(/outside the downloaded repository/i);
+      expect((await listBackups()).length).toBe(backupsBefore.length);
+      await expectCanonicalAndAgentsAtV1();
+    } finally {
+      await fs.rm(outsideRoot, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1338,6 +1442,42 @@ describe("updating all skills", () => {
         "utf8",
       ),
     ).resolves.toBe("#!/bin/sh\necho edited-v2\n");
+  });
+
+  it("only forces skill ids that were explicitly confirmed", async () => {
+    const otherV1 = await makeRootSkillTarball("Other Skill", "v1", "other-skill-main");
+    const otherV2 = await makeRootSkillTarball("Other Skill", "v2", "other-skill-main");
+    const otherState = registerRepo(OTHER_REPO, C1, otherV1);
+
+    await installDemoSkill();
+    await installRepo(OTHER_REPO);
+    publishV2();
+    otherState.commit = C2;
+    otherState.tarballs.set("main", otherV2);
+    otherState.tarballs.set(C2, otherV2);
+    otherState.defaultTarball = otherV2;
+
+    // Both tracked skills are locally modified after the check, but the user
+    // only confirmed overwriting `other-skill`. `demo-skill` must keep its edit.
+    await fs.appendFile(path.join(skillDir(), "SKILL.md"), "\nStale clean edit.\n", "utf8");
+    const otherSkillDir = path.join(PLEXUS_PATHS.personal, "skills", "other-skill");
+    await fs.writeFile(
+      path.join(otherSkillDir, "scripts", "run.sh"),
+      "#!/bin/sh\necho local-other\n",
+      "utf8",
+    );
+
+    const result = await applySkillUpdates({ forceIds: ["other-skill"] });
+
+    expect(result).toMatchObject({ ok: true, updated: 1, unchanged: 0, failed: 0 });
+    expect(result.results.map((entry) => entry.id)).toEqual(["other-skill"]);
+    expect(result.skipped).toMatchObject([{ id: "demo-skill", reason: "local-modified" }]);
+    await expect(fs.readFile(path.join(skillDir(), "SKILL.md"), "utf8")).resolves.toContain(
+      "Stale clean edit.",
+    );
+    await expect(fs.readFile(path.join(otherSkillDir, "scripts", "run.sh"), "utf8")).resolves.toBe(
+      "#!/bin/sh\necho v2\n",
+    );
   });
 
   it("reports per-skill failures without aborting other updates", async () => {

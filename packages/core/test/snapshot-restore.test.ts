@@ -78,6 +78,24 @@ describe("snapshot/restore round-trip", () => {
     );
   });
 
+  it("snapshots and restores OpenCode command projections", async () => {
+    const commandsDir = AGENT_PATHS.opencode.commandsDir ?? "";
+    const commandPath = path.join(commandsDir, "slash-command.md");
+    const original = "---\ndescription: slash command\n---\n# Original\n";
+    await fs.mkdir(commandsDir, { recursive: true });
+    await fs.writeFile(commandPath, original, "utf8");
+
+    const snap = await snapshotAgentConfigs({ reason: "opencode command restore test" });
+    const entry = snap.entries.find((item) => item.originalPath === commandPath);
+    expect(entry).toMatchObject({ agent: "opencode", kind: "file", wasSymlink: false });
+
+    await fs.rm(commandPath, { force: true });
+    const restored = await restoreSnapshot(snap.id);
+
+    expect(restored.errors).toEqual([]);
+    await expect(fs.readFile(commandPath, "utf8")).resolves.toBe(original);
+  });
+
   it("listBackups returns the snapshot we just took", async () => {
     const list = await listBackups();
     expect(list.length).toBeGreaterThanOrEqual(1);

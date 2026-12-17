@@ -333,13 +333,23 @@ Upstream update checks and the safe apply flow live in
 `packages/core/src/market/update.ts` (see 4.9). The dashboard Skills page
 surfaces those checks and one-click updates (see 4.9 and 6).
 
-An update never overwrites local bundle edits unless `force` is passed. Apply
-resolves the recorded `source.path` (it does not rediscover the repo layout),
-downloads the resolved upstream commit, validates `SKILL.md`, swaps the whole
-canonical bundle (removing stale files) while preserving `enabledAgents`, writes
-the refreshed commit/fingerprint/installedAt to `.plexus.json`, snapshots the
-previous canonical bundle plus native agent files with `snapshotSkillUpdate()`,
-and fans out through `runSync()` — not `runShareAll()`.
+An update never overwrites local bundle edits unless `force` is passed for
+that skill. Apply resolves the recorded `source.path` (it does not rediscover
+the repo layout), downloads the resolved upstream commit, validates `SKILL.md`,
+swaps the whole canonical bundle (removing stale files) while preserving
+`enabledAgents`, writes the refreshed commit/fingerprint/installedAt to
+`.plexus.json`, snapshots the previous canonical bundle plus native agent files
+with `snapshotSkillUpdate()`, and fans out through `runSync()` — not
+`runShareAll()`.
+
+Install and update share one upstream `SKILL.md` parser/validator
+(`packages/core/src/market/skill-file.ts` `parseSkillFile`): both require YAML
+frontmatter with a non-empty `name`, so a skill installed from a repo can always
+be updated from the same layout. Both also validate tarball containment with
+`resolveContainedPath()` / `assertBundleContained()` in `market/source.ts`: the
+selected `SKILL.md` and every sibling resource symlink must resolve inside the
+extracted repository (a symlinked parent directory or escaping resource link is
+rejected before any read/copy or store write).
 
 Codex-native slash-command skills carry `disable-model-invocation: true` in
 their frontmatter. OpenCode has no such field, so the OpenCode adapter projects
@@ -440,8 +450,8 @@ Core functions in `packages/core/src/sync/index.ts`:
 
 1. Read `~/.config/plexus/config.yaml`.
 2. Detect installed agents.
-3. Snapshot native MCP files and existing native skill bundles with
-   `snapshotAgentConfigs()`.
+3. Snapshot native MCP files, existing native skill bundles, and OpenCode
+   command projections with `snapshotAgentConfigs()`.
 4. Run `cleanupLegacyResidue()`.
 5. Read team + personal MCPs and skills.
 6. Merge team + personal.
@@ -629,7 +639,8 @@ Entry points:
 - `GET /api/skills/updates` (all personal skills) and
   `GET /api/skills/updates?id=<id>` (one skill)
 - `POST /api/skills/updates` with `{ id, force? }` to update one skill, or
-  `{ all: true, force? }` to update every eligible skill
+  `{ all: true, forceIds?: string[] }` to update every eligible skill, forcing
+  only the explicitly confirmed skill ids
 - Skills page `/skills`: status badges, per-skill Update, Update all, and
   refresh-after-update (see below)
 - `plexus skills check [id] [--json]`
@@ -637,7 +648,10 @@ Entry points:
 - `plexus skills update --all [--force]`
 
 Core functions: `checkSkillUpdate(id)`, `checkSkillUpdates()`,
-`applySkillUpdate({ id, force })`, `applySkillUpdates({ force })`.
+`applySkillUpdate({ id, force })`, `applySkillUpdates({ force?, forceIds? })`.
+`force` on the batch API is the explicit CLI escape hatch
+(`plexus skills update --all --force`); the browser/API batch path uses
+`forceIds`.
 
 Skills page UI: `apps/web/components/skills-editor.tsx` merges
 `GET /api/skills/effective` with `GET /api/skills/updates` through the pure
@@ -651,9 +665,12 @@ rows send `{ id }`; locally modified rows open an explicit confirmation naming
 the skill (and whether upstream also moved) before sending `{ id, force: true }`.
 Update all is planned from the same view: it covers update-available and
 modified rows, calls `{ all: true }` when every eligible skill is clean, and
-only calls `{ all: true, force: true }` after a confirmation dialog lists every
-skill whose local changes force could replace (modified rows, plus locally
-modified rows whose check failed, since apply retries their upstream check).
+otherwise asks for confirmation listing every skill whose local changes could be
+replaced (modified rows, plus locally modified rows whose check failed, since
+apply retries their upstream check), then sends `{ all: true, forceIds: [...] }`
+with exactly those confirmed ids. The API rejects a blanket
+`{ all: true, force: true }`, so a clean skill that is edited after the check
+still hits the local-modification guard and is skipped instead of overwritten.
 Batch results report updated, unchanged, failed, sync-failed, and skipped
 (local-modified vs untracked) entries; single results distinguish updated,
 unchanged, sync-failed (store written, agent sync failed), and failed without
@@ -670,8 +687,11 @@ localModified: boolean; // current bundle fingerprint !== recorded fingerprint
 updateAvailable: boolean; // resolved upstream commit !== recorded commit
 ```
 
-- A missing recorded `commit` (best-effort install) counts as update available
-  until the next update records one.
+- When an install could not record a `commit` (best-effort GitHub commit
+  lookup), check downloads and validates the upstream revision and compares its
+  staged bundle fingerprint with the installed fingerprint. A clean, unchanged
+  skill reports up-to-date instead of update-available; a genuinely different
+  upstream content reports update-available and records the commit on apply.
 - `modified` takes precedence over `update-available`; both flags stay truthful.
 - Deleted repos, missing refs, GitHub rate limits, and invalid recorded source
   paths produce `status: "error"` with a visible `error` and `code`.
@@ -682,7 +702,9 @@ Apply behavior:
    bundle is refused (`local-modified`) unless `force` is passed.
 2. Resolve the recorded repo/ref on GitHub and download the resolved commit.
 3. Read only the recorded `source.path` (never rediscover the repo layout);
-   a missing or invalid `SKILL.md` fails without touching the store or agents.
+   the resolved file and its sibling resources must remain inside the extracted
+   repository (realpath containment), and a missing or invalid `SKILL.md` fails
+   without touching the store or agents.
 4. Stage the new bundle (serialized `SKILL.md`, sibling resources, sidecar with
    preserved `enabledAgents` and refreshed `commit`, `fingerprint`,
    `installedAt`), snapshot the previous canonical bundle plus native agent
@@ -706,9 +728,11 @@ source.
 
 `POST /api/skills/updates` status codes: `404` unknown skill, `409` local
 modifications without `force`, `422` invalid/missing source or `SKILL.md`,
-`502` upstream/rate-limit failure, `500` store or sync failure; `{ all: true }`
-returns `200` with per-skill `results` and `skipped` entries. Malformed or
-non-object JSON bodies return `400` before any core call.
+`502` upstream/rate-limit failure, `500` store or sync failure; `{ all: true,
+forceIds }` returns `200` with per-skill `results` and `skipped` entries.
+Malformed or non-object JSON bodies, malformed `forceIds`, `forceIds` without
+`all: true`, and blanket `{ all: true, force: true }` return `400` before any
+core write.
 
 `plexus skills update` prints the `backup` path and per-agent results for
 `sync-failed` outcomes (`updated: true`), so a partial update reports what
@@ -734,10 +758,12 @@ quarantineCollision({ agent, sourcePath });
 cleanupLegacyResidue();
 ```
 
-`snapshotSkillUpdate()` snapshots native agent MCP files and skill bundles just
-like `snapshotAgentConfigs()`, plus the canonical skill bundle being replaced
-(manifest entry with `agent: null`). It throws when the canonical bundle cannot
-be copied so callers abort before writing.
+`snapshotAgentConfigs()` and `snapshotSkillUpdate()` both snapshot native agent
+MCP files, native skill bundles, and OpenCode command projections
+(`~/.config/opencode/commands/*.md`, which `runSync()` can rewrite during an
+update). `snapshotSkillUpdate()` additionally captures the canonical skill
+bundle being replaced (manifest entry with `agent: null`). It throws when the
+canonical bundle cannot be copied so callers abort before writing.
 
 ### Backup Layout
 
@@ -749,6 +775,7 @@ be copied so callers abort before writing.
 │   ├── claude-code-mcp.json
 │   ├── cursor-mcp.json
 │   ├── codex-mcp.toml
+│   ├── opencode-command-example.md
 │   ├── claude-code-skill-example.<hash>/
 │   └── personal-skill-example.<hash>/   # canonical bundle (skill updates)
 ├── _collisions/
@@ -762,12 +789,18 @@ be copied so callers abort before writing.
    safe.
 2. **Never follow a symlink when removing.** Use `lstat` first. If it is a
    symlink, `unlink` the link. If it is a real directory, then `rm -r`.
+   Canonical skill bundle removal (`deleteSkill()`, `moveDirectory()` EXDEV
+   cleanup, and `commitStagedSkillBundle()` old-bundle cleanup) goes through
+   `safeRemove()` for this reason.
 3. **No inline `.plexus-backup-*` residue.** Real collisions belong under
    `backups/_collisions/`, not next to agent files.
 4. **Restore is destructive by design.** `restoreSnapshot()` removes the
    current file/symlink/directory and writes the backed-up file bytes or copied
    directory back to the original path. Directory symlinks are recreated when
-   possible, falling back to the copied directory snapshot.
+   possible, falling back to the copied directory snapshot. Snapshotted OpenCode
+   command projections are restored as regular files carrying the captured
+   bytes, because the Plexus command-cache target may have been rewritten by
+   the update.
 5. **Ring buffer keeps 20 snapshot directories.** `_collisions` and
    `_legacy-residue` live under the same backup root; be careful changing
    pruning behavior.
@@ -900,9 +933,10 @@ Current behavior mirrors MCP, plus the market update workflow:
   `force: true`; untracked rows offer no update and explain why
 - Update all updates every eligible skill (update-available plus modified,
   with a confirmation dialog listing every skill whose local edits could be
-  replaced before any force write, including locally modified rows whose check
-  failed) and reports updated / unchanged / failed / skipped counts; both
-  single and batch outcomes include sync failures after a store write
+  replaced; the confirmed ids are sent as `forceIds`, including locally modified
+  rows whose check failed) and reports updated / unchanged / failed / skipped
+  counts; both single and batch outcomes include sync failures after a store
+  write
 - after any update the page refreshes effective rows and update checks; a
   native-to-personal promotion also re-checks statuses
 - English and Chinese copy is built into the component via `useLanguage()`
@@ -930,8 +964,10 @@ and installs one repo as one skill into the personal store
 parallel, dedupes, sorts the union by stars (GitHub's `OR` operator cannot
 combine `topic:` qualifiers), caps the list at 150, and paginates it in memory
 (30 per page, up to 5 pages). Install prefers a root `SKILL.md` or the only
-`SKILL.md` in the tree, and rejects multi-skill collections with a clear
-message. Install also records source provenance and a bundle fingerprint in
+`SKILL.md` in the tree, rejects multi-skill collections and `SKILL.md` files
+without usable YAML frontmatter (`name` required) with a clear message, and
+enforces realpath containment for the selected file and sibling resources before
+copying. Install also records source provenance and a bundle fingerprint in
 `.plexus.json` while leaving `SKILL.md` frontmatter untouched; the commit SHA
 is resolved best-effort. Update checks and safe updates are exposed through
 core, `/api/skills/updates`, `plexus skills ...`, and the Skills page update
@@ -1135,12 +1171,16 @@ npm run dist:desktop -- --mac --arm64 --dir     # unpacked app for smoke tests
 
 The lifecycle is automated in `e2e/desktop/electron-smoke.spec.ts` (Playwright
 `_electron`): isolated HOME + ephemeral non-7777 port, launch/window title,
-dashboard routes, hide-to-tray on window close, activate re-open, and graceful
-quit that releases the owned server port (`npm run test:e2e:desktop`; requires
-`npm run build` and a display — Linux CI needs `xvfb-run -a`). The tray menu
-template and route callbacks are unit-tested in `apps/desktop/test/tray.test.ts`.
-Windows and Linux share the same menu/lifecycle code path and icon assets but
-packaged builds are not yet manually verified.
+dashboard routes (including the tray's `/market` route with a mocked
+`/api/market`, and `/agents/[id]`), hide-to-tray on window close, activate
+re-open, graceful quit that releases the owned server port, and a second Electron
+launch against the same profile that exits without starting another server
+(`npm run test:e2e:desktop`; requires `npm run build` and a display — Linux CI
+needs `xvfb-run -a`). The tray menu template and route callbacks are unit-tested
+in `apps/desktop/test/tray.test.ts`. Packaged-artifact launch smoke tests across
+all four targets and native tray automation remain manual/future work; Windows
+and Linux share the same menu/lifecycle code path and icon assets but packaged
+builds are not yet manually verified.
 
 ---
 
@@ -1256,9 +1296,12 @@ npm run test:e2e                   # web + desktop projects, workers=1
   config, or GitHub.
 - The Electron E2E (`e2e/desktop/electron-smoke.spec.ts`) uses Playwright
   `_electron`, strips an inherited `ELECTRON_RUN_AS_NODE`, uses its own temp
-  HOME and a non-7777 port, and cleans up the owned server/port on quit (with a
-  port-owner safety net for crashes). It passes `--no-sandbox --disable-gpu` by
-  default for sandboxed/headless hosts; override with
+  HOME and a non-7777 port, mocks `/api/market` for the tray's `/market` route,
+  covers `/agents/[id]`, and cleans up the owned server/port on quit (with a
+  port-owner safety net for crashes). A second test spawns another Electron
+  process against the same profile and asserts the single-instance lock makes it
+  exit without starting a second server. It passes `--no-sandbox --disable-gpu`
+  by default for sandboxed/headless hosts; override with
   `PLEXUS_E2E_ELECTRON_FLAGS`.
 - Helpers fail with a build hint when `apps/web/.next`, `packages/*/dist`, or
   `apps/desktop/dist` are missing. `npm run test:all` runs `verify` (which
