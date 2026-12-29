@@ -4,3 +4,5 @@
 /gen/
 /resources/
 /binaries/
+/Sparkle.framework/
+/Info.plist

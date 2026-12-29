@@ -56,6 +56,8 @@ function writeTauriFixture(appDir: string, options: FixtureOptions = {}): void {
             signingIdentity: "-",
             hardenedRuntime: true,
             entitlements: "entitlements.plist",
+            minimumSystemVersion: "12.0",
+            frameworks: ["Sparkle.framework"],
           },
         },
       },
@@ -93,6 +95,8 @@ describe("readTauriConfig", () => {
     expect(config.macEntitlements).toBe("entitlements.plist");
     expect(config.macEntitlementsPath).toBe(path.join(appDir, "src-tauri", "entitlements.plist"));
     expect(config.macHardenedRuntime).toBe(true);
+    expect(config.macFrameworks).toEqual(["Sparkle.framework"]);
+    expect(config.macMinimumSystemVersion).toBe("12.0");
   });
 
   it("reads the renamed plexus-desktop main binary", () => {
@@ -305,6 +309,58 @@ describe("validateTargetTauriConfig", () => {
     expect(() => validateTargetTauriConfig(config, resolveDesktopTarget("mac", "arm64"))).toThrow(
       /bundle\.macOS\.entitlements is required for macOS packaging/,
     );
+  });
+
+  it("requires the Sparkle framework and a macOS 12+ deployment target", () => {
+    const missingFrameworkDir = makeTempDir("plexus-target-no-sparkle-");
+    writeTauriFixture(missingFrameworkDir, {
+      config: {
+        productName: "Plexus",
+        mainBinaryName: "plexus-desktop",
+        version: "1.2.3",
+        bundle: {
+          active: true,
+          resources: { "resources/plexus": "plexus" },
+          externalBin: ["binaries/node"],
+          macOS: {
+            signingIdentity: "-",
+            hardenedRuntime: true,
+            entitlements: "entitlements.plist",
+            minimumSystemVersion: "12.0",
+          },
+        },
+      },
+    });
+    expect(() =>
+      validateTargetTauriConfig(
+        readTauriConfig(missingFrameworkDir),
+        resolveDesktopTarget("mac", "arm64"),
+      ),
+    ).toThrow(/bundle\.macOS\.frameworks must include "Sparkle\.framework"/);
+
+    const oldMacDir = makeTempDir("plexus-target-old-macos-");
+    writeTauriFixture(oldMacDir, {
+      config: {
+        productName: "Plexus",
+        mainBinaryName: "plexus-desktop",
+        version: "1.2.3",
+        bundle: {
+          active: true,
+          resources: { "resources/plexus": "plexus" },
+          externalBin: ["binaries/node"],
+          macOS: {
+            signingIdentity: "-",
+            hardenedRuntime: true,
+            entitlements: "entitlements.plist",
+            minimumSystemVersion: "11.0",
+            frameworks: ["Sparkle.framework"],
+          },
+        },
+      },
+    });
+    expect(() =>
+      validateTargetTauriConfig(readTauriConfig(oldMacDir), resolveDesktopTarget("mac", "arm64")),
+    ).toThrow(/minimumSystemVersion must be at least 12\.0/);
   });
 
   it("fails when the entitlements file is missing or lacks the JIT entitlement", () => {

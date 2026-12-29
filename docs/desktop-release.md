@@ -16,8 +16,14 @@ need Node.js, npm, or a cloned repository.
 - Node **20.19.6** (matching `.nvmrc`) is bundled as the Tauri sidecar
   `node`/`node.exe`; it runs `apps/web/server.js` directly. The desktop app does
   not bundle the `plexus` CLI.
-- Tauri builds are **unsigned/ad-hoc by default** in this repository; see
-  [Signing And Notarization](#signing-and-notarization).
+- Apple code signing is **ad-hoc/unsigned when no credentials are configured**;
+  see [Signing And Notarization](#signing-and-notarization). Sparkle update
+  signing is separate and required for macOS package builds
+  (`SPARKLE_PRIVATE_KEY`).
+- macOS bundles Sparkle **2.11.1**. **Check for Updates…** in the menu-bar menu
+  runs a user-initiated Sparkle check (no background checks and no silent
+  install), downloads the architecture-specific update, verifies its EdDSA
+  signature, then replaces and relaunches the app.
 - The canonical Plexus store remains `~/.config/plexus/`. Desktop logs are
   written to `~/.config/plexus/desktop/server.log` (override with
   `PLEXUS_DESKTOP_LOG_DIR`). Tauri/WebView profile data is managed by the OS.
@@ -28,6 +34,8 @@ Release artifacts keep the existing names:
 |---|---|---|
 | macOS | arm64 | `Plexus-<version>-mac-arm64.dmg`, `Plexus-<version>-mac-arm64.zip` |
 | macOS | x64 | `Plexus-<version>-mac-x64.dmg`, `Plexus-<version>-mac-x64.zip` |
+| macOS update feed | arm64 | `appcast-arm64.xml` |
+| macOS update feed | x64 | `appcast-x64.xml` |
 | Windows | x64 | `Plexus-<version>-win-x64-setup.exe` (NSIS installer) |
 | Linux | x64 | `Plexus-<version>-linux-x86_64.AppImage`, `Plexus-<version>-linux-amd64.deb` |
 
@@ -50,7 +58,9 @@ version you want.
 3. Closing the window hides it to the menu bar; use **Quit Plexus** (menu bar
    menu or Cmd+Q) to stop the app and its owned dashboard server.
 4. The menu-bar menu opens **Open Plexus**, **Skills**, **Skill Market**,
-   **Rules**, and **MCP Servers** directly.
+   **Rules**, and **MCP Servers** directly, and offers **Check for Updates…**.
+   The update check contacts GitHub only when chosen and verifies the published
+   update against the EdDSA key embedded in the app.
 
 Gatekeeper behavior depends on signing:
 
@@ -66,8 +76,9 @@ Gatekeeper behavior depends on signing:
   Do not instruct end users to bypass Gatekeeper for public releases; publish a
   signed + notarized build instead.
 
-macOS 10.15+ is required (Tauri WKWebView is built in). The bundled Node binary
-is arm64 on Apple Silicon and x64 on Intel; use the matching artifact.
+macOS 12+ is required (Tauri WKWebView is built in; Sparkle 2.11 also requires
+macOS 12). The bundled Node binary is arm64 on Apple Silicon and x64 on Intel;
+use the matching artifact and its matching update feed.
 
 ### Windows
 
@@ -128,16 +139,19 @@ npm run dist:desktop -- --mac --x64               # macOS x64 (run on an Intel M
 npm run dist:desktop -- --win --x64               # Windows x64 NSIS installer
 npm run dist:desktop -- --linux --x64             # Linux x64 AppImage + deb
 npm run dist:desktop -- --mac --arm64 --dir       # unpacked Plexus.app for local smoke
-npm run stage:desktop                             # stage runtime + Node sidecar only
+npm run stage:desktop                             # stage runtime + Node sidecar + Sparkle (macOS)
 npm run dev:desktop                               # stage + launch Tauri dev
-npm run test:desktop                              # Vitest for staging/packaging/scripts
+npm run test:desktop                              # Vitest for staging/packaging/Sparkle/scripts
 npm run test:desktop:rust                         # Rust shell tests (stage runtime first)
 ```
 
 Tauri builds installers only on the target platform; the release matrix runs one
 runner per platform/arch. `--dir` builds an unpacked app/binary instead of
 installers and is useful in restricted sandboxes (creating a `.dmg` needs
-`hdiutil`, which may be denied).
+`hdiutil`, which may be denied). macOS package builds also need a Sparkle sign-in
+key (see [Signing And Notarization](#signing-and-notarization)); `npm run
+dev:desktop` downloads Sparkle but does not require the key because the updater
+is inert outside the app bundle.
 
 `npm run dist:desktop -- <args>` runs:
 
@@ -158,9 +172,12 @@ Generated paths are gitignored:
 
 - `apps/desktop/src-tauri/resources/plexus` — staged runtime.
 - `apps/desktop/src-tauri/binaries/node-<triple>` — Node sidecar.
+- `apps/desktop/src-tauri/Sparkle.framework` — staged Sparkle framework.
+- `apps/desktop/src-tauri/Info.plist` — generated Sparkle update settings.
 - `apps/desktop/src-tauri/target/` — Cargo/Tauri build output.
 - `apps/desktop/src-tauri/gen/` — Tauri-generated ACL schemas.
 - `apps/desktop/.cache/node/` — downloaded Node archives.
+- `apps/desktop/.cache/sparkle/` — downloaded Sparkle archive and signed tools.
 - `apps/desktop/release/` — final artifacts.
 
 Notes:
@@ -241,27 +258,94 @@ open the window but the bundled Node sidecar will crash.
 
 ## Signing And Notarization
 
-**Current state:** no Tauri signing credentials are configured. macOS builds are
-ad-hoc signed (`bundle.macOS.signingIdentity: "-"`) and Windows builds are
-unsigned. The old Electron-builder env vars (`CSC_LINK`, `WIN_CSC_LINK`, …) are
-no longer read by the build.
+There are two independent signing layers on macOS:
 
-Tauri uses different signing variables/config. For reference, enabling signing
-later requires:
+| Layer | Purpose | Source |
+|---|---|---|
+| Apple code signing + notarization | Gatekeeper trusts the app bundle | Optional `APPLE_*` secrets (Tauri) |
+| Sparkle Ed25519 signing | Sparkle trusts the downloaded update archive | Required `SPARKLE_PRIVATE_KEY` secret |
 
-- **macOS:** `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`
-  (or a keychain identity via `APPLE_SIGNING_IDENTITY`), plus notarization
-  credentials (`APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID`, or
-  `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_PATH`). Remove the
-  ad-hoc `signingIdentity: "-"` from `tauri.conf.json` when real signing is
-  enabled, and verify the bundled Node sidecar is signed with the app.
-- **Windows:** configure `bundle.windows.certificateThumbprint` /
-  `digestAlgorithm` / `timestampUrl` (or `signCommand`) and provide the
-  certificate in the release runner.
+**Current state:** Apple Tauri signing credentials are not configured, so
+macOS builds are ad-hoc signed (`bundle.macOS.signingIdentity: "-"`) when the
+`APPLE_*` secrets are absent; Windows builds are unsigned. The old
+Electron-builder env vars (`CSC_LINK`, `WIN_CSC_LINK`, …) are no longer read.
+Sparkle signing is configured separately and is required for macOS package
+builds — `scripts/package.mjs` and the release workflow fail when it is missing.
 
-Wiring those secrets into `.github/workflows/release-desktop.yml` is a
-follow-up; until then, keep Gatekeeper/SmartScreen instructions above for local
-testing only. Do not publish unsigned builds as if they were signed.
+### Sparkle Update Signing (Required)
+
+1. Run `npm run stage:desktop` once to download the pinned Sparkle tools into
+   `apps/desktop/.cache/sparkle/2.11.1/bin/` (the release archive is
+   checksum-verified).
+2. Generate/export a Sparkle Ed25519 key:
+
+   ```bash
+   apps/desktop/.cache/sparkle/2.11.1/bin/generate_keys
+   # keep the private key safe, then export it:
+   apps/desktop/.cache/sparkle/2.11.1/bin/generate_keys -x sparkle_private_key.txt
+   ```
+
+   The exported file contains Sparkle's base64-encoded 32-byte EdDSA seed.
+   `generate_keys` stores the key in the login Keychain; the export is the
+   value the build needs.
+3. Add the exported value as the repository secret:
+
+   ```bash
+   gh secret set SPARKLE_PRIVATE_KEY < sparkle_private_key.txt
+   rm sparkle_private_key.txt
+   ```
+
+   The public key is derived from this seed at build time and embedded as
+   `SUPublicEDKey`. If both `SPARKLE_PRIVATE_KEY` and the optional
+   `SPARKLE_PUBLIC_ED_KEY` are present, the package script fails unless they
+   match.
+4. Local builds:
+
+   ```bash
+   export SPARKLE_PRIVATE_KEY="$(cat /secure/path/sparkle_private_key.txt)"
+   npm run dist:desktop -- --mac --arm64 --dir
+   ```
+
+   A local build that only checks update UI can provide `SPARKLE_PUBLIC_ED_KEY`
+   instead; it cannot sign update archives.
+
+The app embeds one feed URL per architecture:
+
+```text
+https://github.com/miniLV/Plexus/releases/latest/download/appcast-<arch>.xml
+```
+
+The release workflow overrides the host with the current repository through
+`SPARKLE_FEED_BASE_URL`. The app's Sparkle settings disable background checks,
+automatic downloads, and automatic installation; **Check for Updates…** is the
+only update network request. Builds published before this feature have no
+updater, so users must manually install the first Sparkle-enabled release once;
+subsequent updates can come from the menu bar. `SUVerifyUpdateBeforeExtraction` and
+`SURequireSignedFeed` are enabled, so Sparkle verifies the signed appcast before
+trusting update metadata and verifies the archive signature before extraction.
+
+### Apple Signing And Notarization (Optional)
+
+The release workflow maps these optional repository secrets into Tauri's
+environment:
+
+- `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, and
+  `APPLE_SIGNING_IDENTITY` (for example
+  `Developer ID Application: Plexus (TEAMID)`)
+- notarization via `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`
+
+When the Apple secrets are present, `APPLE_SIGNING_IDENTITY` overrides the
+ad-hoc `signingIdentity: "-"` in `tauri.conf.json`. Keep the entitlements in
+`entitlements.plist` (especially the Node JIT entitlements), and verify both the
+app executable and bundled Node sidecar remain signed. Empty secrets are
+stripped before Tauri runs; without the Apple secrets, macOS remains an ad-hoc
+build and Gatekeeper warnings still apply. The app update path itself uses
+Sparkle's EdDSA verification and does not depend on Apple notarization.
+
+Windows Authenticode signing remains a follow-up: configure
+`bundle.windows.certificateThumbprint` / `digestAlgorithm` / `timestampUrl` (or
+`signCommand`) and provide the certificate in the release runner. Do not
+publish unsigned builds as if they were signed.
 
 ## Release Workflow
 
@@ -276,11 +360,14 @@ testing only. Do not publish unsigned builds as if they were signed.
    (macOS arm64 on `macos-latest`, macOS x64 on `macos-15-intel`, Windows x64,
    Linux x64). Each leg installs Node 22 for build scripts, Rust stable, Tauri
    Linux system dependencies (Linux only), caches Cargo + `apps/desktop/.cache/node`,
-   runs `npm run dist:desktop -- <args>`, verifies expected artifacts, and
-   uploads them.
+   runs `npm run dist:desktop -- <args>`, and on macOS generates
+   `appcast-<arch>.xml` with that architecture's signed update archive. It then
+   verifies expected artifacts and uploads them. `SPARKLE_PRIVATE_KEY` is
+   required for the macOS legs.
 5. `npm` — publishes the CLI via Trusted Publishing.
-6. GitHub Release helper (`release.yml`) — verifies the 7 desktop artifacts +
-   `SHA256SUMS.txt`, creates/updates the release, and asserts the asset set.
+6. GitHub Release helper (`release.yml`) — verifies the 9 desktop/update
+   artifacts + `SHA256SUMS.txt`, creates/updates the release, and asserts the
+   asset set.
 
 `release-desktop.yml` and `release.yml` are reusable helpers and have no tag or
 dispatch triggers; `publish-npm.yml` keeps its filename.
@@ -302,12 +389,18 @@ macOS/Windows; browser E2E remains a separate required Linux job.
 
 ### Signing Env In The Workflow
 
-`release-desktop.yml` currently sets no signing env. The old Electron
-`CSC_*`/`WIN_CSC_*` mappings were removed with Electron. If signing is added,
-map Tauri's variables (see above) and validate the produced artifacts; empty
-GitHub secrets must resolve to empty/omitted values because an empty
-`APPLE_CERTIFICATE` or `APPLE_SIGNING_IDENTITY` is treated as an invalid
-credential.
+`release-desktop.yml` maps:
+
+- `SPARKLE_PRIVATE_KEY` — required for the macOS package and appcast steps;
+- `SPARKLE_FEED_BASE_URL` — derived from the repository, not a secret;
+- optional `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+  `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`.
+
+The desktop package script strips blank Tauri signing values before invoking
+Tauri because an empty `APPLE_CERTIFICATE` or `APPLE_SIGNING_IDENTITY` would be
+treated as a configured but invalid credential. The Sparkle private key is
+available to the macOS package/appcast steps, and is removed from the Tauri
+child environment after Info.plist is rendered.
 
 ## Version Sync
 
@@ -336,7 +429,18 @@ Run on a machine without a system Node on `PATH` where possible. Use a temporary
 - [ ] Window loads the dashboard; `/`, `/skills`, `/market` (mock or network),
       `/rules`, `/mcp` render; API calls work.
 - [ ] Tray/menu lists Open Plexus, Skills, Skill Market, Rules, MCP Servers,
-      Quit Plexus; each route focuses/navigates the window.
+      Quit Plexus; macOS also lists Check for Updates…; each route
+      focuses/navigates the window.
+- [ ] (macOS) Plexus.app embeds Sparkle.framework and its Info.plist contains
+      the `appcast-<arch>.xml` feed URL and `SUPublicEDKey`.
+- [ ] (macOS) `appcast-<arch>.xml` contains the signed enclosure and a
+      `sparkle-signatures:` feed signature; `SURequireSignedFeed` is set.
+- [ ] (macOS) Check for Updates… opens Sparkle's native UI and reports
+      up-to-date/no-update gracefully; no update request is made before the
+      command is chosen. The update menu is absent on Windows/Linux.
+- [ ] (macOS, previous published build → this build) Sparkle downloads the
+      matching architecture, verifies its signature, installs, and relaunches;
+      the owned Node server is stopped and no orphan remains.
 - [ ] Closing the window hides it; reopening from tray/menu bar shows it.
 - [ ] Launching a second instance focuses the existing window (no second
       dashboard server).
@@ -391,13 +495,18 @@ Rust target (both released zips were downloaded and verified: matching binary
 architectures, JIT entitlements, deep codesign); DMG creation needs `hdiutil`,
 so it cannot run in the local sandbox. The `--dir` build produces
 `apps/desktop/release/Plexus.app`; a normal macOS build collects
-`Plexus-<version>-mac-arm64.dmg` + `.zip`.
+`Plexus-<version>-mac-arm64.dmg` + `.zip` and the release job adds
+`appcast-arm64.xml`/`appcast-x64.xml`. Sparkle's universal framework adds about
+3 MB uncompressed to the macOS app; update the size table after a release
+measures it.
 
 ## History And Follow-Ups
 
 - Issue #24 tracks the Electron → Tauri 2 migration.
-- Signing/notarization credential migration (Tauri env vars and Windows
-  certificate) is not configured; ad-hoc/unsigned builds remain the default.
+- Issue #30 tracks macOS Sparkle auto-update and the Windows update decision.
+- Apple Developer ID and Windows Authenticode credentials are still not
+  provisioned; ad-hoc/unsigned builds remain the default until the optional
+  signing secrets are configured.
 - Tauri desktop automation is covered by Rust unit tests, staging/packaging
   Vitest tests, the Linux CI build, and the manual checklist above; Playwright
   `_electron` smoke coverage was removed with Electron. A WebDriver/launch smoke
@@ -405,7 +514,9 @@ so it cannot run in the local sandbox. The `--dir` build produces
 - The v0.0.23 macOS artifacts were verified by downloading the release zip:
   arm64/x64 executables and Node sidecars have the matching architectures,
   arm64 carries the JIT entitlements, and codesign deep-strict verification
-  passes. All seven assets match `SHA256SUMS.txt`. Full installer UX/tray checks
-  on Windows and Linux remain manual.
-- No auto-update, launch-at-login, or separate compact menu-bar panel; these
-  remain out of scope.
+  passes. All seven v0.0.23 assets match `SHA256SUMS.txt`; releases from this
+  change onward add the two Sparkle appcasts (nine desktop/update assets). Full
+  installer UX/tray checks on Windows and Linux remain manual.
+- macOS auto-update is implemented with Sparkle (issue #30); Windows update
+  support remains TBD (WinSparkle vs the official Tauri updater). Launch-at-login
+  and a separate compact menu-bar panel remain out of scope.

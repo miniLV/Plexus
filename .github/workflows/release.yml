@@ -5,14 +5,14 @@ name: github release (reusable)
 # npm publish have succeeded. It has no tag or dispatch triggers of its own.
 #
 # Publish order is deliberate:
-#   1. assert the downloaded artifact set is exactly the 7 expected files and
-#      generate + verify SHA256SUMS.txt;
+#   1. assert the downloaded artifact set is exactly the 9 expected desktop/update
+#      files and generate + verify SHA256SUMS.txt;
 #   2. create/update the release;
 #   3. verify the release timestamp while no assets are attached yet
 #      (verify-release.mjs rebuilds a backdated release, which would otherwise
 #      drop attached assets);
 #   4. upload artifacts + SHA256SUMS.txt once with --clobber;
-#   5. assert the uploaded asset names are exactly the expected 8 assets.
+#   5. assert the uploaded asset names are exactly the expected 10 assets.
 
 on:
   workflow_call:
@@ -91,7 +91,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/verify-release.mjs "$TAG"
 
-      - name: Upload assets once (desktop artifacts + checksums)
+      - name: Upload assets once (desktop/update artifacts + checksums)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}

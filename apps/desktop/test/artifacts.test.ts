@@ -34,7 +34,11 @@ describe("planReleaseArtifacts", () => {
     const names = (platform: "mac" | "win" | "linux", arch: "arm64" | "x64") =>
       expectedReleaseArtifactNames("1.2.3", platform, arch);
 
-    expect(names("mac", "x64")).toEqual(["Plexus-1.2.3-mac-x64.dmg", "Plexus-1.2.3-mac-x64.zip"]);
+    expect(names("mac", "x64")).toEqual([
+      "Plexus-1.2.3-mac-x64.dmg",
+      "Plexus-1.2.3-mac-x64.zip",
+      "appcast-x64.xml",
+    ]);
     expect(names("win", "x64")).toEqual(["Plexus-1.2.3-win-x64-setup.exe"]);
     expect(names("linux", "x64")).toEqual([
       "Plexus-1.2.3-linux-x86_64.AppImage",

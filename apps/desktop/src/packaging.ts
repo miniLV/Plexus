@@ -92,6 +92,10 @@ export interface TauriConfigInfo {
   macEntitlementsPath: string | null;
   /** `bundle.macOS.hardenedRuntime`, or null when unset (Tauri defaults to true). */
   macHardenedRuntime: boolean | null;
+  /** `bundle.macOS.frameworks` entries, normalized. */
+  macFrameworks: string[];
+  /** `bundle.macOS.minimumSystemVersion`, or null when unset. */
+  macMinimumSystemVersion: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -178,6 +182,15 @@ export function readTauriConfig(appDir: string): TauriConfigInfo {
       ? macos.entitlements.trim()
       : null;
   const macEntitlementsPath = macEntitlements ? path.resolve(tauriDir, macEntitlements) : null;
+  const macFrameworks = Array.isArray(macos.frameworks)
+    ? macos.frameworks
+        .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+        .map(normalizeRelativePath)
+    : [];
+  const macMinimumSystemVersion =
+    typeof macos.minimumSystemVersion === "string" && macos.minimumSystemVersion.trim()
+      ? macos.minimumSystemVersion.trim()
+      : null;
 
   return {
     configPath,
@@ -194,6 +207,8 @@ export function readTauriConfig(appDir: string): TauriConfigInfo {
     macEntitlements,
     macEntitlementsPath,
     macHardenedRuntime: typeof macos.hardenedRuntime === "boolean" ? macos.hardenedRuntime : null,
+    macFrameworks,
+    macMinimumSystemVersion,
     raw,
   };
 }
@@ -294,6 +309,22 @@ export function validateTargetTauriConfig(config: TauriConfigInfo, target: Deskt
         `bundle.macOS.entitlements (${config.macEntitlements}) must include com.apple.security.cs.allow-jit so the re-signed Node sidecar can start with the hardened runtime.`,
       );
     }
+  }
+
+  if (
+    !config.macFrameworks.some((framework) => framework.split("/").at(-1) === "Sparkle.framework")
+  ) {
+    problems.push(
+      'bundle.macOS.frameworks must include "Sparkle.framework" so the Sparkle update framework is bundled and signed with the app.',
+    );
+  }
+
+  const minimumSystemVersion = config.macMinimumSystemVersion;
+  const majorVersion = minimumSystemVersion ? /^\d+/.exec(minimumSystemVersion)?.[0] : undefined;
+  if (!minimumSystemVersion || !majorVersion || Number(majorVersion) < 12) {
+    problems.push(
+      `bundle.macOS.minimumSystemVersion must be at least 12.0 for Sparkle ${minimumSystemVersion ? `(found ${minimumSystemVersion})` : "(not set)"}; Sparkle 2.11 requires macOS 12.`,
+    );
   }
 
   if (problems.length > 0) {

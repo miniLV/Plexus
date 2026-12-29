@@ -135,15 +135,15 @@ Market browsing and update checks use the GitHub API; set `GITHUB_TOKEN` / `GH_T
 
 ## Desktop App
 
-The Tauri 2 shell uses the system WebView and starts or reuses the same local dashboard server; the UI matches the browser dashboard, and the canonical store remains `~/.config/plexus/`. It bundles Node 20 and the Next.js standalone dashboard, so no system Node is required; Windows needs WebView2 and Linux needs WebKitGTK. The macOS menu bar / Windows and Linux tray offers Open Plexus, Skills, Skill Market, Rules, MCP Servers, and Quit; closing the window hides it to the tray, and the app is single-instance.
+The Tauri 2 shell uses the system WebView and starts or reuses the same local dashboard server; the UI matches the browser dashboard, and the canonical store remains `~/.config/plexus/`. It bundles Node 20 and the Next.js standalone dashboard, so no system Node is required; macOS needs 12+, Windows needs WebView2, and Linux needs WebKitGTK. The macOS menu bar / Windows and Linux tray offers Open Plexus, Skills, Skill Market, Rules, MCP Servers, and Quit; on macOS it also offers **Check for Updates…**, which uses Sparkle to download and install an update on demand (no background checks). Closing the window hides it to the tray, and the app is single-instance.
 
 | Platform | Artifact |
 | --- | --- |
-| macOS | arm64 / x64 `.dmg` + `.zip` |
+| macOS | arm64 / x64 `.dmg` + `.zip`, plus `appcast-<arch>.xml` update feeds |
 | Windows | x64 `setup.exe` |
 | Linux | x64 `.AppImage` + `.deb` |
 
-The desktop app is not published to npm; download installers from the [Latest Release](https://github.com/miniLV/Plexus/releases/latest). Releases include desktop artifacts as of v0.0.20; the desktop app has used Tauri since v0.0.23, cutting the macOS arm64 zip from 144.4 MB (v0.0.22) to 39.8 MB. Tauri signing credentials are not configured in this repository, so macOS builds are ad-hoc and Windows builds are unsigned and may trigger Gatekeeper / SmartScreen warnings. Build, prerequisites, per-platform sizes, and the manual smoke checklist are in [docs/desktop-release.md](./docs/desktop-release.md).
+The desktop app is not published to npm; download installers from the [Latest Release](https://github.com/miniLV/Plexus/releases/latest). Releases include desktop artifacts as of v0.0.20; the desktop app has used Tauri since v0.0.23, cutting the macOS arm64 zip from 144.4 MB (v0.0.22) to 39.8 MB. macOS update feeds and EdDSA update signatures are produced from the repository's `SPARKLE_PRIVATE_KEY`. Apple Tauri signing credentials are not configured in this repository, so macOS builds are ad-hoc and Windows builds are unsigned and may trigger Gatekeeper / SmartScreen warnings. Build, prerequisites, Sparkle key setup, Apple signing env vars, per-platform sizes, and the manual smoke checklist are in [docs/desktop-release.md](./docs/desktop-release.md).
 
 ## CLI
 
@@ -182,6 +182,10 @@ npm run test:e2e     # requires npm run build and Playwright Chromium
 npm run dev:desktop
 npm run dist:desktop
 npm run test:desktop:rust
+
+# macOS packaging needs Sparkle update signing
+# export SPARKLE_PRIVATE_KEY="$(cat sparkle_private_key.txt)"
+# npm run dist:desktop -- --mac --arm64 --dir
 ```
 
 Desktop packaging, prerequisites, signing, and the manual smoke checklist are covered in [docs/desktop-release.md](./docs/desktop-release.md); repository layout and development conventions are in [CLAUDE.md](./CLAUDE.md).
@@ -192,7 +196,7 @@ Plexus is still evolving; current boundaries:
 
 - Skill updates cover single-skill repos installed from the Skill Market into the personal store; team / native-only / manual skills are excluded, multi-skill repos are unsupported, and there is no background scheduler.
 - Only user-level config is managed; project-level skills and MCP are not supported.
-- The desktop app uses Tauri 2 + the system WebView and reuses the dashboard/store: there is no separate compact menu bar panel, launch-at-login, or built-in auto-update; without Tauri signing credentials, builds are ad-hoc / unsigned.
+- The desktop app uses Tauri 2 + the system WebView and reuses the dashboard/store: macOS has manual Sparkle update checks (**Check for Updates…**), with background auto-checks and auto-install disabled; Windows update support is TBD (WinSparkle vs the official Tauri updater). There is no separate compact menu bar panel or launch-at-login, and without Apple Tauri signing credentials builds remain ad-hoc / unsigned.
 - Windows is best-effort; CI covers Windows verify and E2E, but the four desktop installers have not been manually launch-smoke-tested on each platform. Team PR proposals and full custom-agent adapters remain future work.
 
 ## License

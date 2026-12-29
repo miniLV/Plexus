@@ -35,8 +35,10 @@ const VERSION = "0.0.20";
 const EXPECTED_ARTIFACTS = [
   "Plexus-0.0.20-mac-arm64.dmg",
   "Plexus-0.0.20-mac-arm64.zip",
+  "appcast-arm64.xml",
   "Plexus-0.0.20-mac-x64.dmg",
   "Plexus-0.0.20-mac-x64.zip",
+  "appcast-x64.xml",
   "Plexus-0.0.20-win-x64-setup.exe",
   "Plexus-0.0.20-linux-x86_64.AppImage",
   "Plexus-0.0.20-linux-amd64.deb",
@@ -50,7 +52,7 @@ function makeTempDir() {
   return dir;
 }
 
-/** Create a release directory with all 7 expected artifacts. */
+/** Create a release directory with all 9 expected artifacts. */
 function makeReleaseDir(contents = {}) {
   const dir = makeTempDir();
   for (const [index, file] of EXPECTED_ARTIFACTS.entries()) {
@@ -70,7 +72,7 @@ afterEach(() => {
 });
 
 describe("expectedDesktopArtifacts", () => {
-  it("lists the 7 desktop release artifacts in deterministic order", () => {
+  it("lists the 9 desktop/update release artifacts in deterministic order", () => {
     expect(expectedDesktopArtifacts(VERSION)).toEqual(EXPECTED_ARTIFACTS);
   });
 
@@ -83,14 +85,16 @@ describe("expectedDesktopArtifacts", () => {
 });
 
 describe("expectedPlatformArtifacts", () => {
-  it("returns the macOS dmg + zip for each arch", () => {
+  it("returns macOS dmg + zip + architecture appcast for each arch", () => {
     expect(expectedPlatformArtifacts(VERSION, "mac", "arm64")).toEqual([
       "Plexus-0.0.20-mac-arm64.dmg",
       "Plexus-0.0.20-mac-arm64.zip",
+      "appcast-arm64.xml",
     ]);
     expect(expectedPlatformArtifacts(VERSION, "mac", "x64")).toEqual([
       "Plexus-0.0.20-mac-x64.dmg",
       "Plexus-0.0.20-mac-x64.zip",
+      "appcast-x64.xml",
     ]);
   });
 
@@ -143,13 +147,15 @@ describe("name set assertions", () => {
       "Plexus-0.0.20-linux-amd64.deb",
       "Plexus-0.0.20-mac-arm64.dmg",
       "Plexus-0.0.20-mac-arm64.zip",
+      "appcast-arm64.xml",
       "Plexus-0.0.20-mac-x64.dmg",
       "Plexus-0.0.20-mac-x64.zip",
+      "appcast-x64.xml",
       "Plexus-0.0.20-win-x64-setup.exe",
       "Plexus-0.0.20-linux-x86_64.AppImage",
       "SHA256SUMS.txt",
     ];
-    expect(assertReleaseAssets(VERSION, assets)).toHaveLength(8);
+    expect(assertReleaseAssets(VERSION, assets)).toHaveLength(10);
     expect(() =>
       assertReleaseAssets(
         VERSION,
@@ -224,8 +230,10 @@ describe("prepareReleaseArtifacts + verifyReleaseChecksums", () => {
       [
         `${SHA_HELLO}  Plexus-0.0.20-mac-arm64.dmg`,
         `${SHA_ABC}  Plexus-0.0.20-mac-arm64.zip`,
+        `${SHA_ABC}  appcast-arm64.xml`,
         `${SHA_ABC}  Plexus-0.0.20-mac-x64.dmg`,
         `${SHA_ABC}  Plexus-0.0.20-mac-x64.zip`,
+        `${SHA_ABC}  appcast-x64.xml`,
         `${SHA_ABC}  Plexus-0.0.20-win-x64-setup.exe`,
         `${SHA_ABC}  Plexus-0.0.20-linux-x86_64.AppImage`,
         `${SHA_ABC}  Plexus-0.0.20-linux-amd64.deb`,
@@ -235,7 +243,7 @@ describe("prepareReleaseArtifacts + verifyReleaseChecksums", () => {
 
     await expect(
       verifyReleaseChecksums({ version: VERSION, dir, checksumsPath }),
-    ).resolves.toHaveLength(7);
+    ).resolves.toHaveLength(9);
   });
 
   it("ignores hidden files such as .DS_Store when asserting the artifact set", async () => {
@@ -244,7 +252,7 @@ describe("prepareReleaseArtifacts + verifyReleaseChecksums", () => {
     const checksumsPath = join(makeTempDir(), CHECKSUMS_FILE_NAME);
     await expect(
       prepareReleaseArtifacts({ version: VERSION, dir, checksumsPath }),
-    ).resolves.toHaveLength(7);
+    ).resolves.toHaveLength(9);
   });
 
   it("fails when an expected artifact is missing or unexpected files are present", async () => {
@@ -388,7 +396,7 @@ describe("CLI", () => {
       checksumsPath,
     ]);
     expect(verify.status, verify.stderr).toBe(0);
-    expect(verify.stdout).toMatch(/verified 7/i);
+    expect(verify.stdout).toMatch(/verified 9/i);
   });
 
   it("exits non-zero when verification detects tampering", () => {
@@ -451,7 +459,7 @@ describe("CLI", () => {
 
     const ok = runCli(["assert-assets", "--version", VERSION, "--assets", assetsFile]);
     expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toMatch(/8 release assets/i);
+    expect(ok.stdout).toMatch(/10 release assets/i);
 
     writeFileSync(assetsFile, `${EXPECTED_ARTIFACTS.join("\n")}\n`);
     const missing = runCli(["assert-assets", "--version", VERSION, "--assets", assetsFile]);

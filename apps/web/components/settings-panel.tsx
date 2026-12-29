@@ -17,7 +17,7 @@ const COPY = {
     saved: "Saved",
     privacyTitle: "Privacy pledge.",
     privacy:
-      "Plexus runs entirely on your machine. No data is sent anywhere — not even crash reports. The only outbound traffic is the optional git pull when you subscribe to a team config repo.",
+      "Plexus keeps its configuration store and sync on your machine. No telemetry, analytics, or crash reports are sent. Network access happens only for features you choose, such as the Skill Market, team git pulls, and the desktop Check for Updates command.",
     enabledAgents: "Enabled agents",
     enabledAgentsHelp: "Disable an agent to skip it during sync, even if it is installed.",
     syncStrategy: "Sync strategy",
@@ -28,7 +28,7 @@ const COPY = {
     saved: "已保存",
     privacyTitle: "隐私承诺。",
     privacy:
-      "Plexus 完全在你的机器上运行。不会发送任何数据，包括崩溃报告。唯一的外部网络请求是你订阅团队配置仓库时可选的 git pull。",
+      "Plexus 的配置 store 和同步都在本机进行，不发送遥测、分析或崩溃报告。只有在使用 Skill Market、团队仓库 git pull 和桌面版“检查更新”等主动功能时才访问网络。",
     enabledAgents: "启用的 Agent",
     enabledAgentsHelp: "关闭某个 Agent 后，即使它已安装，同步时也会跳过它。",
     syncStrategy: "同步策略",

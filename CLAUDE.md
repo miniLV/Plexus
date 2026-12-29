@@ -96,25 +96,27 @@ Plexus/
 │   │   │   │   ├── probe.rs          # loopback port scan + Plexus detection
 │   │   │   │   ├── config.rs         # env/arg resolution, paths, launch env
 │   │   │   │   ├── navigation.rs     # same-origin / external-link policy
-│   │   │   │   └── tray.rs           # tray routes + menu template
-│   │   │   ├── tauri.conf.json       # resource target "plexus", externalBin "binaries/node"
+│   │   │   │   └── tray.rs           # tray routes + menu template + update action
+│   │   │   ├── tauri.conf.json       # resource target "plexus", externalBin "binaries/node", Sparkle framework
 │   │   │   ├── Cargo.toml / Cargo.lock
 │   │   │   ├── ui/index.html         # loading + error page (frontendDist)
 │   │   │   ├── icons/                # app icons + tray template/color icons
 │   │   │   ├── capabilities/, build.rs, entitlements.plist
-│   │   │   └── resources/ + binaries/  # generated staging (gitignored)
+│   │   │   └── resources/ + binaries/ + Sparkle.framework + Info.plist  # generated staging (gitignored)
 │   │   ├── src/
 │   │   │   ├── targets.ts            # platform/arch -> Rust target triple + validation
 │   │   │   ├── node.ts               # Node 20.19.6 dist mapping + download/cache/extract
 │   │   │   ├── staging.ts            # Next standalone -> resources/plexus; prune sharp/@img
 │   │   │   ├── packaging.ts          # Tauri config validation + build args
 │   │   │   ├── artifacts.ts          # Tauri output -> release names; macOS ditto zip
+│   │   │   ├── sparkle.ts            # Sparkle download/cache, Info.plist, appcast helpers
 │   │   │   ├── dev.ts                # dev launcher env
 │   │   │   └── fs-utils.ts
-│   │   ├── test/                     # Vitest for staging/node/targets/packaging/artifacts
+│   │   ├── test/                     # Vitest for staging/node/targets/packaging/artifacts/Sparkle
 │   │   ├── scripts/
-│   │   │   ├── stage.mjs             # stage runtime + Node sidecar only
+│   │   │   ├── stage.mjs             # stage runtime + Node sidecar + macOS Sparkle framework
 │   │   │   ├── dev.mjs               # stage + tauri dev
+│   │   │   ├── appcast.mjs           # sign macOS update zip + write appcast-<arch>.xml
 │   │   │   └── package.mjs           # build + stage + tauri build + rename artifacts
 │   │   ├── assets/ + build/          # legacy Electron icon/tray assets (Tauri icons are canonical)
 │   │   └── package.json
@@ -1097,10 +1099,20 @@ Rust shell (`apps/desktop/src-tauri/`):
 - `src/navigation.rs`: same-origin navigation allowed; other http(s)/mailto
   links open in the system browser; unsafe schemes/malformed URLs denied.
 - `src/tray.rs`: tray routes (`/`, `/skills`, `/market`, `/rules`, `/mcp`) and
-  menu labels; macOS template icon vs color Windows/Linux icon.
+  menu labels; macOS template icon vs color Windows/Linux icon. macOS also gets
+  `Check for Updates…`, which calls Sparkle's `check_for_updates`.
 - `tauri.conf.json`: product/identity, `version: "../package.json"`, embedded
   `ui/` loading page, `bundle.resources` target `plexus`, `externalBin`
-  `binaries/node`, macOS ad-hoc `signingIdentity: "-"`.
+  `binaries/node`, macOS ad-hoc `signingIdentity: "-"`, `Sparkle.framework`
+  bundled, minimum macOS `12.0`.
+- `src/sparkle.ts`: pinned Sparkle 2.11.1 download/checksum/cache; stages
+  `Sparkle.framework` and tools; renders the gitignored Info.plist with
+  `SUFeedURL` (`appcast-<arch>.xml`), `SUPublicEDKey`, manual-only automatic
+  settings, `SUVerifyUpdateBeforeExtraction`, and `SURequireSignedFeed`;
+  validates signed archives and signed appcasts.
+- `scripts/appcast.mjs`: per-architecture `generate_appcast` + feed signing run
+  with the `SPARKLE_PRIVATE_KEY` EdDSA seed on stdin; writes the stable
+  `appcast-<arch>.xml` companion to `Plexus-<version>-mac-<arch>.zip`.
 - `ui/index.html`: self-contained loading/error page (no JS Tauri bundle).
 - `icons/`: app icons and tray template/color icons (canonical; `assets/` and
   `build/` are legacy Electron icon sources).
@@ -1117,11 +1129,13 @@ Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
 - `src/artifacts.ts`: find Tauri outputs, zip macOS `.app` with `ditto`, copy to
   `apps/desktop/release/` with stable release names.
 - `src/dev.ts` / `src/fs-utils.ts`: dev env + shared helpers.
-- `scripts/stage.mjs`: stage runtime + sidecar only.
+- `scripts/stage.mjs`: stage runtime + sidecar, plus Sparkle on macOS.
 - `scripts/dev.mjs`: build, stage, export env overrides, run `tauri dev`.
 - `scripts/package.mjs`: build → stage → validate → Tauri build → collect.
+  macOS package builds require `SPARKLE_PRIVATE_KEY` (or a public-key-only local
+  build) and generate `src-tauri/Info.plist`.
 - `test/`: Vitest for targets, Node download/extract, staging, packaging args,
-  artifact planning/collection, dev env; 80+ tests.
+  artifact planning/collection, Sparkle, dev env; 100+ tests.
 
 ### Server And Window Lifecycle
 
@@ -1143,7 +1157,8 @@ Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
   and shows the existing window (starting no second server).
 - **Tray/menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,
   `MCP Servers`, `Quit Plexus`; route entries show/focus and navigate the main
-  window.
+  window. macOS adds `Check for Updates…`, which runs a manual Sparkle check;
+  background checks and automatic installation are disabled.
 - **Window lifecycle:** closing the window hides it to the tray/menu bar instead
   of quitting. `Quit Plexus`, Cmd+Q, and OS quit stop only the desktop-owned
   Node process; a reused external server is left running.
@@ -1163,28 +1178,38 @@ Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
 - Node sidecar target: `apps/desktop/src-tauri/binaries/node-<triple>`
   (`node-x86_64-pc-windows-msvc.exe` on Windows), downloaded from
   `nodejs.org/dist/v20.19.6` and cached under `apps/desktop/.cache/node/`.
-- Tauri copies the resource target to `<resources>/plexus` and the sidecar to
-  the executable directory. `mainBinaryName` is `plexus-desktop`; do **not**
-  rename it back to `plexus` while the resource target is `plexus`: tauri-build
-  copies resources into `target/<triple>/<profile>/plexus`, which collides with
-  a binary of the same name and breaks linking.
+- Tauri copies the resource target to `<resources>/plexus`, the sidecar next to
+  the executable, and `Sparkle.framework` into `Contents/Frameworks`. Sparkle's
+  pinned release archive is cached under `apps/desktop/.cache/sparkle/2.11.1/`;
+  the framework is staged at `src-tauri/Sparkle.framework` and the tools at
+  `cache/sparkle/2.11.1/bin/`. `Info.plist` is generated (gitignored) and merged
+  by Tauri. `mainBinaryName` is `plexus-desktop`; do **not** rename it back to
+  `plexus` while the resource target is `plexus`: tauri-build copies resources
+  into `target/<triple>/<profile>/plexus`, which collides with a binary of the
+  same name and breaks linking.
 - `scripts/package.mjs` builds (`npm run build` unless `--skip-build`), stages,
   validates config/version/binary names, runs Tauri with explicit bundles
   (mac `app,dmg`; win `nsis`; linux `appimage,deb`; `--dir` uses unpacked
-  app/binary), and renames outputs to the 7 release asset names in
-  `apps/desktop/release/`. `--dir` is the sandbox-safe local smoke path.
+  app/binary), and renames versioned Tauri outputs into
+  `apps/desktop/release/`. On macOS the release job then runs
+  `scripts/appcast.mjs` for the architecture zip. `--dir` is the sandbox-safe
+  local smoke path.
 - Version sync: `tauri.conf.json` reads `../package.json`; `Cargo.toml` and
   `Cargo.lock` must match and are included in `scripts/version-files.mjs`,
   `bump.mjs`, `release-commit.mjs`, and the npm release preflight. The desktop
   packaging validator fails on any mismatch.
-- Signing: no Tauri signing credentials are configured. macOS uses ad-hoc
-  `signingIdentity: "-"` with `hardenedRuntime: true` + `entitlements.plist`
-  (V8/JIT entitlements for Node 20; without them the sidecar aborts at startup);
-  Windows is unsigned. Old Electron `CSC_*` env vars are gone; Tauri signing env
-  (`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`/`APPLE_PASSWORD`/
-  `APPLE_TEAM_ID`, Windows certificate config) is documented in
-  `docs/desktop-release.md` as a follow-up. Keep the entitlements when enabling
-  Developer ID signing, and rebuild macOS artifacts after changing them.
+- Signing: Apple Tauri credentials are still not provisioned. The release
+  workflow maps optional `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+  `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`;
+  when absent, macOS uses ad-hoc `signingIdentity: "-"` with
+  `hardenedRuntime: true` + `entitlements.plist` (V8/JIT entitlements for Node
+  20; without them the sidecar aborts at startup), and Windows is unsigned.
+  Sparkle update signing is separate and required for macOS package builds:
+  `SPARKLE_PRIVATE_KEY` is the Ed25519 seed secret; the public key is derived
+  and embedded in the generated Info.plist. The release workflow generates
+  `appcast-<arch>.xml` with the same key. Old Electron `CSC_*` env vars are
+  gone. Keep the entitlements when enabling Developer ID signing, and rebuild
+  macOS artifacts after changing them.
 - Measured locally for v0.0.23 (macOS arm64, ad-hoc): app ~117 MiB uncompressed,
   zip 40.5 MB vs v0.0.22 Electron zip 144.4 MB (~72% smaller). DMG and the other
   platforms are measured from the release matrix; update the table in
@@ -1192,11 +1217,13 @@ Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
 - Release automation is unchanged in shape: `publish-npm.yml` is the single
   tag/dispatch entry → verify matrix + browser E2E → four-platform
   `release-desktop.yml` (Rust stable, Node sidecar cache, Tauri Linux deps,
-  `npm run dist:desktop`, artifact check) → npm Trusted Publishing → `release.yml`
-  release + `SHA256SUMS.txt` + exact 8-asset assertion.
+  `npm run dist:desktop`, macOS Sparkle appcast, artifact check) → npm Trusted
+  Publishing → `release.yml` release + `SHA256SUMS.txt` + exact 10-asset
+  assertion. The macOS legs require the `SPARKLE_PRIVATE_KEY` repository secret.
 - CI adds a required Linux `desktop` job: Tauri Linux deps, Rust stable,
   `npm run dist:desktop -- --linux --x64`, `cargo test`, and a Linux artifact
-  set check. The verify matrix remains Node/TS only; browser E2E is web-only.
+  set check. Sparkle is target-gated to macOS, so this job needs no Sparkle key.
+  The verify matrix remains Node/TS only; browser E2E is web-only.
 - Full build/signing/smoke documentation: `docs/desktop-release.md`.
 
 ### Launch Environment
@@ -1216,8 +1243,8 @@ Commands from the repo root:
 ```text
 npm run dev:desktop    # build + stage + tauri dev (production standalone dashboard)
 npm run build:desktop  # tsc for the Node-side desktop tooling
-npm run stage:desktop  # stage runtime + Node sidecar only
-npm run test:desktop   # vitest for staging/packaging/targets/node/artifacts
+npm run stage:desktop  # stage runtime + Node sidecar + macOS Sparkle framework
+npm run test:desktop   # vitest for staging/packaging/targets/node/artifacts/Sparkle
 npm run test:desktop:rust  # cargo test for the Tauri shell (stage runtime first)
 npm run dist:desktop   # build + stage + package (current platform/arch)
 npm run dist:desktop -- --mac --arm64           # macOS arm64 dmg + zip
@@ -1302,14 +1329,14 @@ npm run build        # build core + web (standalone) + cli + desktop helper TS
 npm run build:core
 npm run build:cli
 npm run build:desktop
-npm run stage:desktop # stage desktop runtime + Node 20.19.6 sidecar only
+npm run stage:desktop # stage runtime + Node 20.19.6 sidecar + macOS Sparkle framework
 npm run dist:desktop # build + stage + Tauri package (current OS/arch)
 npm run typecheck
 npm run test
 npm run test:core
 npm run test:cli
 npm run test:web    # web vitest: view-model + /api/skills/updates route
-npm run test:desktop # desktop Vitest: staging/node/targets/packaging/artifacts
+npm run test:desktop # desktop Vitest: staging/node/targets/packaging/artifacts/Sparkle
 npm run test:desktop:rust # Rust shell tests (cargo test; stage runtime first)
 npm run test:scripts
 npm run test:e2e    # Playwright browser E2E (built artifacts + Chromium)
@@ -1388,18 +1415,20 @@ Desktop release steps (see `docs/desktop-release.md`):
 
 1. `npm run dist:desktop -- --<platform> --<arch>...` builds the standalone web
    runtime, stages Node 20.19.6 + runtime into `src-tauri`, runs Tauri with
-   explicit bundles, and collects artifacts into `apps/desktop/release/`.
+   explicit bundles, and collects artifacts into `apps/desktop/release/`. On
+   macOS this requires `SPARKLE_PRIVATE_KEY` and the release job also runs
+   `scripts/appcast.mjs` to add `appcast-<arch>.xml`.
 2. Push a `vX.Y.Z` tag (or run `workflow_dispatch` on `publish-npm.yml` with an
    existing tag). `.github/workflows/publish-npm.yml` is the single release
    orchestrator: resolve tag → verify matrix + required browser E2E →
    4-platform Tauri artifacts (`release-desktop.yml`, Rust stable + Node sidecar
    cache + Tauri Linux deps) → npm publish (Trusted Publishing) → GitHub Release
    + `SHA256SUMS.txt` + asset assertions (`release.yml`).
-3. Signing is not wired for Tauri yet: no signing credentials are configured, so
-   macOS is ad-hoc (`signingIdentity: "-"`) and Windows is unsigned. Old
-   Electron-builder `CSC_*` secrets are no longer read. Tauri signing env vars
-   are documented in `docs/desktop-release.md` as a follow-up; no signing secrets
-   are required for verify, E2E, or CI.
+3. Apple signing credentials are still optional/unprovisioned: when the
+   `APPLE_*` secrets are absent macOS is ad-hoc (`signingIdentity: "-"`) and
+   Windows is unsigned. Old Electron-builder `CSC_*` secrets are no longer read.
+   Sparkle's `SPARKLE_PRIVATE_KEY` is required for macOS packaging and appcast
+   generation; it is not needed by verify, E2E, or the Linux CI desktop job.
 
 ### CI/CD Quality Gates
 
@@ -1447,10 +1476,12 @@ Desktop release steps (see `docs/desktop-release.md`):
 - `publish-npm.yml` runs `node scripts/bump.mjs <version>` before `npm ci` on
   the tag (and overlays `release-npm*.mjs` + `version-files.mjs` from the
   default branch on manual dispatch). The publish job uses Node 24.x.
-- `scripts/release-assets.mjs` owns the expected 7-file desktop set, generated +
-  verified `SHA256SUMS.txt`, per-platform artifact checks, and the exact 8-asset
-  Release check; its logic and the workflow topology are tested by
-  `scripts/release-assets.test.mjs` and `scripts/workflows.test.mjs`.
+- `scripts/release-assets.mjs` owns the expected 9-file desktop/update set,
+  generated + verified `SHA256SUMS.txt`, per-platform artifact checks, and the
+  exact 10-asset Release check; its logic and the workflow topology are tested
+  by `scripts/release-assets.test.mjs` and `scripts/workflows.test.mjs`.
+  The macOS per-platform set includes `appcast-<arch>.xml` generated after
+  packaging; the release job then signs and uploads it with the zip.
 
 ---
 
@@ -1563,10 +1594,11 @@ and a manual smoke:
 ```bash
 export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"
 cd /path/to/Plexus
-npm run test:desktop             # staging/packaging/targets/node/artifacts
-npm run stage:desktop            # stage runtime + Node 20.19.6 sidecar
+npm run test:desktop             # staging/packaging/targets/node/artifacts/Sparkle
+npm run stage:desktop            # stage runtime + Node sidecar + Sparkle on macOS
 CARGO_HOME=/tmp/plexus-cargo-home npm run test:desktop:rust
-npm run dist:desktop -- --mac --arm64 --dir   # or --mac zip? use --dir in sandbox
+SPARKLE_PRIVATE_KEY="$(cat /secure/sparkle_private_key.txt)" \
+  npm run dist:desktop -- --mac --arm64 --dir   # use --dir in sandbox
 ```
 
 Manual desktop smoke: the dashboard opens in a native Tauri window; the
@@ -1574,7 +1606,10 @@ tray/menu bar lists the routes; closing the window keeps the app in the tray; a
 second launch focuses the existing instance instead of starting a second server;
 `Quit Plexus` stops the owned Node server and releases its port. When a Plexus
 server is already running on the preferred port, the shell should reuse it;
-quitting the desktop app must leave that external server running. Run with a
+quitting the desktop app must leave that external server running. On macOS,
+verify **Check for Updates…** opens Sparkle's native UI, the app embeds
+`Sparkle.framework` + generated Info.plist values, and a prior signed build can
+download/verify/install/relaunch without orphaning the Node server. Run with a
 temp `HOME`/`USERPROFILE` and inspect `~/.config/plexus/desktop/server.log`.
 
 Browser-level Skills update flow (separate from `verify`):
@@ -1603,6 +1638,7 @@ package smoke:
 npm run test:desktop
 npm run test:scripts
 # Sandbox-safe unpacked build; DMGs need a host where hdiutil is allowed.
+# macOS packaging requires SPARKLE_PRIVATE_KEY (or SPARKLE_PUBLIC_ED_KEY for UI-only).
 npm run dist:desktop -- --mac --arm64 --dir
 # Verify the app is self-contained (minimal PATH, bundled Node sidecar):
 #   <app>/Contents/MacOS/plexus-desktop  (launch; resources live in Contents/Resources/plexus)
@@ -1690,16 +1726,18 @@ Current limitations:
   LF (`.gitattributes`) and isolate `USERPROFILE`/`HOME` for build/test/package
   steps, but remain advisory until CI proves them stable. Windows Tauri builds
   are produced by the release matrix and need WebView2 at runtime.
-- Tauri signing/notarization is not wired yet: no signing credentials are
-  configured, macOS is ad-hoc (`signingIdentity: "-"`), and Windows is
-  unsigned. Old Electron-builder `CSC_*` secrets are no longer read; the Tauri
-  env vars are documented in `docs/desktop-release.md` as a follow-up. CI can
-  verify artifact names, checksums, and release asset lists, but Gatekeeper
-  acceptance, notarization/stapling, Authenticode chain/SmartScreen, and
-  installer UX require signing credentials and/or real hardware.
+- Apple Tauri signing/notarization credentials are still not provisioned: macOS
+  is ad-hoc (`signingIdentity: "-"`) and Windows unsigned when the optional
+  `APPLE_*` secrets are absent. The release workflow maps those secrets, but
+  Gatekeeper acceptance, notarization/stapling, Authenticode chain/SmartScreen,
+  and installer UX still require real credentials and/or hardware. Sparkle
+  update signing (`SPARKLE_PRIVATE_KEY`) is required for macOS releases and is
+  independent of Apple code signing.
 - Tauri desktop coverage is Rust unit tests (shell/probe/config/navigation/tray/
-  server), Vitest staging/packaging tests, the Linux `desktop` CI build, and the
-  manual checklist in `docs/desktop-release.md`. Packaged launch/tray automation
+  server), Vitest staging/packaging/Sparkle tests, the Linux `desktop` CI
+  build, and the manual checklist in `docs/desktop-release.md`. Rust tests on
+  macOS need `npm run stage:desktop` first so the Sparkle framework exists; the
+  build script adds a debug-only rpath for Cargo's test binaries. Packaged launch/tray automation
   on macOS/Windows/Linux and a WebDriver/launch smoke are future work; Linux
   tray creation degrades gracefully when no tray/AppIndicator host exists.
 - Browser E2E requires a prior `npm run build` plus Playwright's Chromium
@@ -1708,8 +1746,11 @@ Current limitations:
 - Node support is `^20.19.0 || >=22.12.0` (Vite 8); `.nvmrc` pins `20.19.6`.
   Node 20.17 is unsupported. CI tests Node 20.19.6/20.x/22.x; local validation
   used Node 22.23.2.
-- The desktop shell has no compact menu bar panel, launch-at-login, or
-  auto-update (explicitly out of scope for the shell).
+- The desktop shell has no compact menu bar panel or launch-at-login. macOS has
+  manual Sparkle update checks (`Check for Updates…`); background auto-checks
+  and auto-install are intentionally disabled. Windows update support is TBD
+  (WinSparkle vs the official Tauri updater); Linux desktop updates remain
+  manual.
 - Release automation is a single orchestrator (`publish-npm.yml`), gated on
   verify + browser E2E + desktop Tauri builds, with `SHA256SUMS.txt` and release
   asset assertions. Recovery re-dispatch rebuilds the full pipeline and targets

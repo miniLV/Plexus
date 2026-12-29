@@ -17,6 +17,8 @@
       "apps/desktop/src-tauri/gen",
       "apps/desktop/src-tauri/resources",
       "apps/desktop/src-tauri/binaries",
+      "apps/desktop/src-tauri/Sparkle.framework",
+      "apps/desktop/src-tauri/Info.plist",
       "apps/desktop/.cache",
       "docs/refactor/mockups/**",
       "examples/**"

@@ -456,11 +456,13 @@ describe("desktop build reusable workflow", () => {
       },
     ]);
 
-    // Tauri builds are unsigned/ad-hoc by default; old Electron-builder env vars
-    // must not linger in the workflow.
+    // Apple signing is still optional/ad-hoc here, but Sparkle update signing is
+    // required for the macOS feed; old Electron-builder env vars must not linger.
     const text = JSON.stringify(doc);
     expect(text).not.toMatch(/CSC_LINK|CSC_KEY_PASSWORD|electron-builder|electron_config_cache/);
-    expect(text).not.toContain("secrets.");
+    expect(text).toContain("secrets.SPARKLE_PRIVATE_KEY");
+    expect(text).toContain("secrets.APPLE_SIGNING_IDENTITY");
+    expect(text).toContain("secrets.APPLE_ID");
 
     const list = steps(doc, "build");
     const nodeCache = list.find(
@@ -484,8 +486,39 @@ describe("desktop build reusable workflow", () => {
     expect(linuxDeps.run).toContain("libayatana-appindicator3-dev");
     expect(linuxDeps.run).toContain("patchelf");
 
-    const packageStep = list.find((step) => (step.run ?? "").startsWith("npm run dist:desktop"));
+    const packageStep = list.find(
+      (step) =>
+        step.if === "runner.os == 'macOS'" && (step.run ?? "").startsWith("npm run dist:desktop"),
+    );
     expect(packageStep.run).toContain("${{ matrix.args }}");
+    expect(packageStep.env.SPARKLE_PRIVATE_KEY).toBe("${{ secrets.SPARKLE_PRIVATE_KEY }}");
+    expect(packageStep.env.SPARKLE_FEED_BASE_URL).toContain("releases/latest/download");
+    expect(packageStep.env.APPLE_CERTIFICATE).toBe("${{ secrets.APPLE_CERTIFICATE }}");
+    expect(packageStep.env.APPLE_CERTIFICATE_PASSWORD).toBe(
+      "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}",
+    );
+    expect(packageStep.env.APPLE_SIGNING_IDENTITY).toBe("${{ secrets.APPLE_SIGNING_IDENTITY }}");
+    expect(packageStep.env.APPLE_ID).toBe("${{ secrets.APPLE_ID }}");
+    expect(packageStep.env.APPLE_PASSWORD).toBe("${{ secrets.APPLE_PASSWORD }}");
+    expect(packageStep.env.APPLE_TEAM_ID).toBe("${{ secrets.APPLE_TEAM_ID }}");
+
+    const nonMacPackage = list.find(
+      (step) =>
+        step.if === "runner.os != 'macOS'" && (step.run ?? "").startsWith("npm run dist:desktop"),
+    );
+    expect(nonMacPackage).toBeTruthy();
+    expect(nonMacPackage.env).toBeUndefined();
+
+    const appcastStep = list.find((step) => (step.run ?? "").includes("scripts/appcast.mjs"));
+    expect(appcastStep.if).toBe("runner.os == 'macOS'");
+    expect(appcastStep.env.SPARKLE_PRIVATE_KEY).toBe("${{ secrets.SPARKLE_PRIVATE_KEY }}");
+    expect(appcastStep.run).toContain("--version");
+    expect(appcastStep.run).toContain("${{ inputs.version }}");
+    expect(appcastStep.run).toContain("--arch");
+    expect(appcastStep.run).toContain("${{ matrix.arch }}");
+    expect(appcastStep.run).toContain("--download-url-prefix");
+    expect(appcastStep.run).toContain("${{ inputs.tag }}");
+
     const checkStep = list.find((step) =>
       (step.run ?? "").includes("scripts/release-assets.mjs check-platform"),
     );
@@ -493,12 +526,15 @@ describe("desktop build reusable workflow", () => {
     expect(checkStep.run).toContain("${{ inputs.version }}");
     expect(checkStep.run).toContain("${{ matrix.platform }}");
     expect(checkStep.run).toContain("${{ matrix.arch }}");
-    expect(list.indexOf(packageStep)).toBeLessThan(list.indexOf(checkStep));
+    expect(list.indexOf(packageStep)).toBeLessThan(list.indexOf(appcastStep));
+    expect(list.indexOf(appcastStep)).toBeLessThan(list.indexOf(checkStep));
+    expect(list.indexOf(nonMacPackage)).toBeLessThan(list.indexOf(checkStep));
 
     const upload = list.find((step) => step.uses === "actions/upload-artifact@v4");
     expect(upload.with.name).toBe("desktop-${{ matrix.name }}");
     expect(upload.with["if-no-files-found"]).toBe("error");
     expect(upload.with.path).toContain("apps/desktop/release/*.dmg");
+    expect(upload.with.path).toContain("apps/desktop/release/appcast-*.xml");
     expect(upload.with.path).toContain("apps/desktop/release/*.AppImage");
     expect(upload.with.path).toContain("apps/desktop/release/*.deb");
   });

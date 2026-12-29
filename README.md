@@ -135,15 +135,15 @@ MCP 和 Skills 一样默认统一配置：所有已安装 Agent 共用同一份 
 
 ## 桌面 App
 
-Tauri 2 外壳使用系统 WebView，启动或复用同一个本地 dashboard server，界面与浏览器版一致，canonical store 仍是 `~/.config/plexus/`。桌面端自带 Node 20 运行时和 Next.js standalone dashboard，不要求系统安装 Node；Windows 需要 WebView2，Linux 需要 WebKitGTK。macOS 菜单栏 / Windows、Linux 托盘提供 Open Plexus、Skills、Skill Market、Rules、MCP Servers、Quit；关闭窗口会隐藏到托盘，单实例运行。
+Tauri 2 外壳使用系统 WebView，启动或复用同一个本地 dashboard server，界面与浏览器版一致，canonical store 仍是 `~/.config/plexus/`。桌面端自带 Node 20 运行时和 Next.js standalone dashboard，不要求系统安装 Node；macOS 12+，Windows 需要 WebView2，Linux 需要 WebKitGTK。macOS 菜单栏 / Windows、Linux 托盘提供 Open Plexus、Skills、Skill Market、Rules、MCP Servers、Quit；macOS 菜单栏还有 **Check for Updates…**，按需使用 Sparkle 检查并安装更新（不后台自动检查）。关闭窗口会隐藏到托盘，单实例运行。
 
 | 平台 | 产物 |
 | --- | --- |
-| macOS | arm64 / x64 `.dmg` + `.zip` |
+| macOS | arm64 / x64 `.dmg` + `.zip`，另有 `appcast-<arch>.xml` 更新源 |
 | Windows | x64 `setup.exe` |
 | Linux | x64 `.AppImage` + `.deb` |
 
-桌面 App 不通过 npm 发布，从 [Latest Release](https://github.com/miniLV/Plexus/releases/latest) 下载；v0.0.20 起 Release 附带桌面产物，v0.0.23 起桌面端使用 Tauri 构建，macOS arm64 zip 从 v0.0.22 的 144.4 MB 降到 39.8 MB。当前没有配置 Tauri 签名凭据，macOS 为 ad-hoc、Windows 未签名，可能触发 Gatekeeper / SmartScreen 警告；构建、依赖、各平台体积对比与手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)。
+桌面 App 不通过 npm 发布，从 [Latest Release](https://github.com/miniLV/Plexus/releases/latest) 下载；v0.0.20 起 Release 附带桌面产物，v0.0.23 起桌面端使用 Tauri 构建，macOS arm64 zip 从 v0.0.22 的 144.4 MB 降到 39.8 MB。macOS 更新源和 EdDSA 更新签名由仓库的 `SPARKLE_PRIVATE_KEY` 生成；当前没有配置 Apple Tauri 签名凭据时 macOS 仍为 ad-hoc、Windows 未签名，可能触发 Gatekeeper / SmartScreen 警告。构建、Sparkle 密钥、Apple 签名环境变量、各平台体积对比与手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)。
 
 ## CLI
 
@@ -182,6 +182,10 @@ npm run test:e2e     # 需先 npm run build 并安装 Playwright Chromium
 npm run dev:desktop
 npm run dist:desktop
 npm run test:desktop:rust
+
+# macOS 打包需要 Sparkle 更新签名
+# export SPARKLE_PRIVATE_KEY="$(cat sparkle_private_key.txt)"
+# npm run dist:desktop -- --mac --arm64 --dir
 ```
 
 桌面端打包、依赖、签名和手动 smoke checklist 见 [docs/desktop-release.md](./docs/desktop-release.md)；仓库结构与开发约定见 [CLAUDE.md](./CLAUDE.md)。
@@ -192,7 +196,7 @@ Plexus 仍在快速迭代，以下是当前边界：
 
 - Skill 更新只覆盖 personal store 中从 Skill Market 安装的单技能仓库；team / native-only / 手动技能不参与，多技能仓库暂不支持，也没有后台定时更新。
 - 只管理用户级配置；project-level skills 和 MCP 暂不支持。
-- 桌面 App 使用 Tauri 2 + 系统 WebView，复用现有 dashboard 和 store：暂无独立紧凑菜单栏面板、开机自启和内置自动更新；Tauri 签名凭据未配置时产物为 ad-hoc / unsigned。
+- 桌面 App 使用 Tauri 2 + 系统 WebView，复用现有 dashboard 和 store：macOS 已内置 Sparkle 手动更新检查（**Check for Updates…**），关闭了后台自动检查和自动安装；Windows 更新方案待定（WinSparkle / 官方 Tauri updater），暂无独立紧凑菜单栏面板和开机自启。Apple Tauri 签名凭据未配置时产物为 ad-hoc / unsigned。
 - Windows 为 best-effort；CI 已覆盖 Windows verify 与 E2E，但四平台桌面安装包尚未逐平台手动启动 smoke。Team 的 PR proposal 和 custom agent 的完整适配仍在后续。
 
 ## License
