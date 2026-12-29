@@ -148,10 +148,10 @@ npm run test:desktop:rust                         # Rust shell tests (stage runt
 Tauri builds installers only on the target platform; the release matrix runs one
 runner per platform/arch. `--dir` builds an unpacked app/binary instead of
 installers and is useful in restricted sandboxes (creating a `.dmg` needs
-`hdiutil`, which may be denied). macOS package builds also need a Sparkle sign-in
-key (see [Signing And Notarization](#signing-and-notarization)); `npm run
-dev:desktop` downloads Sparkle but does not require the key because the updater
-is inert outside the app bundle.
+`hdiutil`, which may be denied). macOS package builds also need a Sparkle
+signing key (see [Signing And Notarization](#signing-and-notarization));
+`npm run dev:desktop` downloads Sparkle but does not require the key because the
+updater is inert outside the app bundle.
 
 `npm run dist:desktop -- <args>` runs:
 
