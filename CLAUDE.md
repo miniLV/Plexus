@@ -91,6 +91,7 @@ Plexus/
 │   │   │   │   ├── main.rs / lib.rs  # Tauri entry + plugin setup
 │   │   │   │   ├── app.rs            # window/tray/route wiring, single-instance focus
 │   │   │   │   ├── server.rs         # Node sidecar start/stop + lifecycle
+│   │   │   │   ├── shell_path.rs     # restores login-shell PATH for CLI agent detection
 │   │   │   │   ├── probe.rs          # loopback port scan + Plexus detection
 │   │   │   │   ├── config.rs         # env/arg resolution, paths, launch env
 │   │   │   │   ├── navigation.rs     # same-origin / external-link policy
@@ -1083,6 +1084,9 @@ Rust shell (`apps/desktop/src-tauri/`):
 - `src/server.rs`: owns at most one desktop-managed Node server; spawns the
   sidecar, captures logs, waits for readiness, terminates the process tree, and
   leaves a reused external server running.
+- `src/shell_path.rs`: resolves the user's interactive login-shell `PATH` for
+  Finder-launched apps and passes the merged `PATH` to the owned Node sidecar,
+  so CLI-installed agents are detected. Windows keeps the inherited `PATH`.
 - `src/probe.rs`: loopback port scan (`7777` + next 19, or a preferred port) and
   Plexus detection (dashboard marker/title, favicon fallback).
 - `src/config.rs`: env/arg resolution, paths, launch environment, log dir.
@@ -1127,7 +1131,10 @@ Node-side tooling (`apps/desktop/src/`, `scripts/`, `test/`):
 - **Server launch:** `node <runtime>/apps/web/server.js` with
   `HOSTNAME=127.0.0.1`, `PORT=<port>`, `NODE_ENV=production`; stdout/stderr go
   to the desktop log file. It starts directly (no CLI/Next subprocess) so quit
-  cleanup only needs to stop one Node process.
+  cleanup only needs to stop one Node process. Before spawning an owned server,
+  the shell restores the user's interactive login-shell `PATH` (Finder launches
+  inherit launchd's minimal `PATH`) and passes the merged value to the sidecar;
+  a reused external server is left untouched.
 - **Single instance:** `tauri-plugin-single-instance`; a second launch focuses
   and shows the existing window (starting no second server).
 - **Tray/menu bar:** `Open Plexus`, `Skills`, `Skill Market`, `Rules`,

@@ -11,7 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use crate::probe::{
     PortAction, DEFAULT_POLL_INTERVAL, DEFAULT_PROBE_TIMEOUT, DEFAULT_READINESS_PROBE_TIMEOUT,
     DEFAULT_READINESS_TIMEOUT,
 };
+use crate::shell_path::login_shell_path;
 
 pub const GRACE_TIMEOUT: Duration = Duration::from_millis(3_000);
 pub const KILL_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -214,7 +215,7 @@ impl ManagedServer {
                     launch.log_file.display()
                 )
             })?;
-        let header = format!(
+        let mut header = format!(
             "[plexus] starting Plexus dashboard server: {} {}\n[plexus] working directory: {}\n",
             launch.command.display(),
             launch
@@ -225,6 +226,12 @@ impl ManagedServer {
                 .join(" "),
             launch.cwd.display()
         );
+        if let Some((_, path)) = launch.envs.iter().find(|(key, _)| *key == "PATH") {
+            header.push_str(&format!(
+                "[plexus] restored login-shell PATH for agent detection ({} entries)\n",
+                path.split(':').count()
+            ));
+        }
         let _ = file.write_all(header.as_bytes());
 
         let mut command = Command::new(&launch.command);
@@ -624,6 +631,8 @@ struct ServerState {
 pub struct ServerManager {
     host: String,
     state: Mutex<ServerState>,
+    resolve_login_path: bool,
+    login_path: OnceLock<Option<String>>,
 }
 
 impl ServerManager {
@@ -631,11 +640,48 @@ impl ServerManager {
         Self {
             host: host.to_string(),
             state: Mutex::new(ServerState::default()),
+            resolve_login_path: false,
+            login_path: OnceLock::new(),
         }
+    }
+
+    /// Restore the user's interactive login-shell `PATH` for the owned Node
+    /// sidecar. Finder-launched macOS apps inherit launchd's minimal `PATH`,
+    /// which hides CLI-installed agents from the dashboard's detection.
+    pub fn with_login_shell_path(mut self) -> Self {
+        self.resolve_login_path = true;
+        self
     }
 
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    fn apply_login_path(&self, mut launch: ServerLaunch) -> ServerLaunch {
+        if !self.resolve_login_path {
+            return launch;
+        }
+        let path = self.login_path.get_or_init(|| {
+            let resolved = login_shell_path();
+            #[cfg(unix)]
+            match &resolved {
+                Some(path) => eprintln!(
+                    "[plexus] restored login-shell PATH for agent detection ({} entries)",
+                    path.split(':').count()
+                ),
+                None => eprintln!(
+                    "[plexus] could not resolve login-shell PATH; using the inherited PATH for agent detection"
+                ),
+            }
+            resolved
+        });
+        if let Some(path) = path {
+            match launch.envs.iter_mut().find(|(key, _)| *key == "PATH") {
+                Some((_, value)) => *value = path.clone(),
+                None => launch.envs.push(("PATH", path.clone())),
+            }
+        }
+        launch
     }
 
     /// Ensure a Plexus dashboard server is running and return its base URL.
@@ -711,7 +757,7 @@ impl ServerManager {
                 return Ok(info);
             }
 
-            let launch = build_server_launch(config, selection.port);
+            let launch = self.apply_login_path(build_server_launch(config, selection.port));
             let managed = match ManagedServer::spawn(&launch) {
                 Ok(managed) => Arc::new(Mutex::new(managed)),
                 Err(message) => return Err(EnsureError::Failed(message)),
@@ -898,6 +944,39 @@ mod tests {
         assert!(launch
             .envs
             .contains(&("NODE_ENV", "production".to_string())));
+        assert_eq!(launch.envs.len(), 3);
+    }
+
+    #[test]
+    fn owned_server_launch_passes_the_restored_login_path_to_the_sidecar() {
+        let temp = TempDir::new("login-path");
+        let config = test_config(&temp, "exit 0", 7788);
+        let manager = ServerManager::new(DEFAULT_HOST).with_login_shell_path();
+        manager
+            .login_path
+            .set(Some("/opt/homebrew/bin:/usr/bin".to_string()))
+            .expect("seed login path");
+
+        let launch = manager.apply_login_path(build_server_launch(&config, 7790));
+
+        assert!(launch
+            .envs
+            .contains(&("PATH", "/opt/homebrew/bin:/usr/bin".to_string())));
+        assert_eq!(
+            launch.envs.iter().filter(|(key, _)| *key == "PATH").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn default_server_launch_keeps_the_inherited_path() {
+        let temp = TempDir::new("inherited-path");
+        let config = test_config(&temp, "exit 0", 7788);
+        let manager = ServerManager::new(DEFAULT_HOST);
+
+        let launch = manager.apply_login_path(build_server_launch(&config, 7790));
+
+        assert!(launch.envs.iter().all(|(key, _)| *key != "PATH"));
         assert_eq!(launch.envs.len(), 3);
     }
 

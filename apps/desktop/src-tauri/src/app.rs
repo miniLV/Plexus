@@ -150,7 +150,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let (command_tx, command_rx) = mpsc::channel::<ShellCommand>();
     let state = Arc::new(ShellState {
         config,
-        server: ServerManager::new(DEFAULT_HOST),
+        server: ServerManager::new(DEFAULT_HOST).with_login_shell_path(),
         app_base_url: Mutex::new(None),
         ending: EndingState::default(),
         hide_generation: AtomicU64::new(0),
