@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,8 +23,20 @@ import {
 } from "../src/sparkle.js";
 import { cleanupTempDirs, makeTempDir, writeFile } from "./helpers.js";
 
-const TEST_SEED = "4DAuQUIWS8ekbl5Zr3hvtwGj3wo2lsvDKpQ5RHUQ78A=";
-const TEST_PUBLIC_KEY = "xnTTIlKz3hm4fGhuu+ywT9mcLyiardM3UMDm854uq80=";
+function makeTestKeyPair(): { seed: string; publicKey: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const privateJwk = privateKey.export({ format: "jwk" });
+  const publicJwk = publicKey.export({ format: "jwk" });
+  if (!privateJwk.d || !publicJwk.x) {
+    throw new Error("test Ed25519 key pair did not export raw key material");
+  }
+  return {
+    seed: Buffer.from(privateJwk.d, "base64url").toString("base64"),
+    publicKey: Buffer.from(publicJwk.x, "base64url").toString("base64"),
+  };
+}
+
+const TEST_KEY_PAIR = makeTestKeyPair();
 
 afterEach(cleanupTempDirs);
 
@@ -91,8 +103,8 @@ describe("Sparkle release metadata", () => {
 
 describe("Sparkle Ed25519 keys", () => {
   it("derives the matching public key from Sparkle's private seed format", () => {
-    expect(deriveSparklePublicKey(TEST_SEED)).toBe(TEST_PUBLIC_KEY);
-    expect(validateSparklePrivateKey(`  ${TEST_SEED}\n`)).toBe(TEST_SEED);
+    expect(deriveSparklePublicKey(TEST_KEY_PAIR.seed)).toBe(TEST_KEY_PAIR.publicKey);
+    expect(validateSparklePrivateKey(`  ${TEST_KEY_PAIR.seed}\n`)).toBe(TEST_KEY_PAIR.seed);
   });
 
   it("rejects malformed keys", () => {
@@ -101,19 +113,21 @@ describe("Sparkle Ed25519 keys", () => {
   });
 
   it("resolves the public key from either secret and rejects mismatches", () => {
-    expect(resolveSparklePublicKey({ [SPARKLE_PUBLIC_KEY_ENV]: TEST_PUBLIC_KEY })).toBe(
-      TEST_PUBLIC_KEY,
+    expect(resolveSparklePublicKey({ [SPARKLE_PUBLIC_KEY_ENV]: TEST_KEY_PAIR.publicKey })).toBe(
+      TEST_KEY_PAIR.publicKey,
     );
-    expect(resolveSparklePublicKey({ [SPARKLE_PRIVATE_KEY_ENV]: TEST_SEED })).toBe(TEST_PUBLIC_KEY);
+    expect(resolveSparklePublicKey({ [SPARKLE_PRIVATE_KEY_ENV]: TEST_KEY_PAIR.seed })).toBe(
+      TEST_KEY_PAIR.publicKey,
+    );
     expect(
       resolveSparklePublicKey({
-        [SPARKLE_PRIVATE_KEY_ENV]: TEST_SEED,
-        [SPARKLE_PUBLIC_KEY_ENV]: TEST_PUBLIC_KEY,
+        [SPARKLE_PRIVATE_KEY_ENV]: TEST_KEY_PAIR.seed,
+        [SPARKLE_PUBLIC_KEY_ENV]: TEST_KEY_PAIR.publicKey,
       }),
-    ).toBe(TEST_PUBLIC_KEY);
+    ).toBe(TEST_KEY_PAIR.publicKey);
     expect(() =>
       resolveSparklePublicKey({
-        [SPARKLE_PRIVATE_KEY_ENV]: TEST_SEED,
+        [SPARKLE_PRIVATE_KEY_ENV]: TEST_KEY_PAIR.seed,
         [SPARKLE_PUBLIC_KEY_ENV]: `${"A".repeat(43)}=`,
       }),
     ).toThrow(/does not match/);
@@ -124,7 +138,7 @@ describe("Sparkle Ed25519 keys", () => {
 describe("Sparkle Info.plist", () => {
   it("enables signed, user-initiated updates and disables automatic checks", () => {
     const plist = renderSparkleInfoPlist({
-      publicKey: TEST_PUBLIC_KEY,
+      publicKey: TEST_KEY_PAIR.publicKey,
       feedUrl: "https://updates.example.test/appcast-arm64.xml?channel=stable&arch=arm64",
     });
     expect(plist).toContain("<key>SUFeedURL</key>");
@@ -132,7 +146,7 @@ describe("Sparkle Info.plist", () => {
       "<string>https://updates.example.test/appcast-arm64.xml?channel=stable&amp;arch=arm64</string>",
     );
     expect(plist).toContain("<key>SUPublicEDKey</key>");
-    expect(plist).toContain(`<string>${TEST_PUBLIC_KEY}</string>`);
+    expect(plist).toContain(`<string>${TEST_KEY_PAIR.publicKey}</string>`);
     expect(plist).toMatch(/<key>SUEnableAutomaticChecks<\/key>\s*<false\/>/);
     expect(plist).toMatch(/<key>SUAutomaticallyUpdate<\/key>\s*<false\/>/);
     expect(plist).toMatch(/<key>SUAllowsAutomaticUpdates<\/key>\s*<false\/>/);
@@ -146,7 +160,7 @@ describe("Sparkle Info.plist", () => {
       appDir,
       arch: "x64",
       env: {
-        [SPARKLE_PRIVATE_KEY_ENV]: TEST_SEED,
+        [SPARKLE_PRIVATE_KEY_ENV]: TEST_KEY_PAIR.seed,
         SPARKLE_FEED_BASE_URL: "https://updates.example.test/releases/latest/download/",
       },
     });
@@ -155,7 +169,7 @@ describe("Sparkle Info.plist", () => {
     expect(prepared.feedUrl).toBe(
       "https://updates.example.test/releases/latest/download/appcast-x64.xml",
     );
-    expect(prepared.publicKey).toBe(TEST_PUBLIC_KEY);
+    expect(prepared.publicKey).toBe(TEST_KEY_PAIR.publicKey);
     expect(readFileSync(filePath, "utf8")).toContain(prepared.feedUrl);
   });
 });
@@ -260,7 +274,7 @@ describe("Sparkle appcast generation", () => {
     );
     expect(args).toContain("--link");
     expect(args).toContain(path.resolve("/tmp/appcast-arm64.xml"));
-    expect(args.join(" ")).not.toContain(TEST_SEED);
+    expect(args.join(" ")).not.toContain(TEST_KEY_PAIR.seed);
   });
 
   it("accepts a signed feed for the expected version and architecture", () => {
