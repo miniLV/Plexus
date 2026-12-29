@@ -10,6 +10,7 @@
  *      sharp/@img).
  *   3. Download/cache Node 20.19.6 and stage the sidecar at
  *      `apps/desktop/src-tauri/binaries/node-<target-triple>`.
+ *   4. On macOS, download/cache Sparkle.framework and its signing tools.
  *
  * Usage:
  *   node apps/desktop/scripts/stage.mjs [--skip-build] [--mac|--win|--linux] [--arm64|--x64]
@@ -69,7 +70,7 @@ function runNpm(script) {
 }
 
 function ensureDesktopDist() {
-  const required = ["targets.js", "node.js", "staging.js", "fs-utils.js"];
+  const required = ["targets.js", "node.js", "staging.js", "sparkle.js", "fs-utils.js"];
   const missing = required.filter((file) => !existsSync(path.join(appDir, "dist", file)));
   if (missing.length > 0) {
     fail(
@@ -111,6 +112,10 @@ async function main() {
   const stageDir = path.join(appDir, DEFAULT_STAGE_DIR);
   const runtime = stageDesktopRuntime({ repoRoot, appDir, stageDir, log });
   const node = await ensureNodeSidecar({ appDir, target, log });
+  if (target.platform === "mac") {
+    const { ensureSparkleFramework } = await import("../dist/sparkle.js");
+    await ensureSparkleFramework({ appDir, log });
+  }
 
   log(`runtime: ${path.relative(repoRoot, runtime.stageDir)} (${runtime.files} files)`);
   log(`node sidecar: ${path.relative(repoRoot, node.binaryPath)}`);

@@ -130,13 +130,18 @@ export function planReleaseArtifacts(
   ];
 }
 
-/** Expected release asset names for a normal (non-`--dir`) build of a target. */
+/**
+ * Expected release asset names for a normal (non-`--dir`) build of a target.
+ * macOS builds also produce a stable-name Sparkle appcast after packaging.
+ */
 export function expectedReleaseArtifactNames(
   version: string,
   platform: DesktopPlatform,
   arch: DesktopArch,
 ): string[] {
-  return planReleaseArtifacts({ version, platform, arch }).map((item) => item.name);
+  const names = planReleaseArtifacts({ version, platform, arch }).map((item) => item.name);
+  if (platform === "mac") names.push(`appcast-${arch}.xml`);
+  return names;
 }
 
 interface FallbackRule {

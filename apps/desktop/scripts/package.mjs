@@ -7,7 +7,8 @@
  *   2. Stage the Next.js standalone runtime into
  *      `apps/desktop/src-tauri/resources/plexus` and the Node 20.19.6 sidecar
  *      into `apps/desktop/src-tauri/binaries/node-<target-triple>`.
- *   3. Validate the Tauri config contract + versions.
+ *   3. On macOS, stage Sparkle.framework, generate the Sparkle Info.plist and
+ *      validate the Tauri config contract + versions.
  *   4. Run `tauri build --target <triple>` with explicit bundle targets.
  *   5. Rename Tauri's outputs into `apps/desktop/release/` using the stable
  *      `Plexus-<version>-...` release asset names (macOS `.app` is zipped with
@@ -56,7 +57,10 @@ Options:
 Environment:
   Tauri signing variables (APPLE_CERTIFICATE, APPLE_SIGNING_IDENTITY,
   APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID or APPLE_API_*, TAURI_SIGNING_*) are
-  passed through; Electron CSC_*/WIN_CSC_* variables are ignored.`;
+  passed through; Electron CSC_*/WIN_CSC_* variables are ignored.
+  macOS builds also need Sparkle signing: SPARKLE_PRIVATE_KEY (the EdDSA seed
+  exported from Sparkle's generate_keys) or SPARKLE_PUBLIC_ED_KEY for a build
+  without update publishing. SPARKLE_FEED_BASE_URL overrides the feed host.`;
 
 function log(message) {
   console.log(`[desktop] ${message}`);
@@ -69,10 +73,12 @@ function fail(message) {
 
 function runNpm(script) {
   log(`building workspace (npm run ${script})...`);
+  const buildEnv = { ...process.env };
+  Reflect.deleteProperty(buildEnv, "SPARKLE_PRIVATE_KEY");
   const result = spawnSync("npm", ["run", script], {
     cwd: repoRoot,
     stdio: "inherit",
-    env: process.env,
+    env: buildEnv,
     // npm is a .cmd shim on Windows; spawning it needs a shell there.
     shell: process.platform === "win32",
   });
@@ -87,6 +93,7 @@ function ensureDesktopDist() {
     "staging.js",
     "artifacts.js",
     "packaging.js",
+    "sparkle.js",
     "fs-utils.js",
   ];
   const missing = required.filter((file) => !existsSync(path.join(appDir, "dist", file)));
@@ -160,6 +167,14 @@ async function main() {
   stageDesktopRuntime({ repoRoot, appDir, stageDir, log });
   await ensureNodeSidecar({ appDir, target, log });
 
+  if (target.platform === "mac") {
+    const { ensureSparkleFramework, prepareSparkleInfoPlist } = await import("../dist/sparkle.js");
+    const sparkleInfo = prepareSparkleInfoPlist({ appDir, arch: target.arch });
+    log(`Sparkle feed: ${sparkleInfo.feedUrl}`);
+    const sparkle = await ensureSparkleFramework({ appDir, log });
+    log(`Sparkle tools: ${path.relative(repoRoot, sparkle.toolsDir)}`);
+  }
+
   for (const line of describeTauriSigningEnvironment(process.env, config)) {
     log(line);
   }
@@ -174,10 +189,14 @@ async function main() {
   });
   const tauriCli = resolveTauriCliPath(appDir);
   log(`running tauri ${buildArgs.join(" ")}`);
+  const buildEnv = sanitizeTauriEnvironment(process.env);
+  // The private key is only needed to render Info.plist; Tauri and its child
+  // processes (Node sidecar staging, WebView assets) do not need it.
+  Reflect.deleteProperty(buildEnv, "SPARKLE_PRIVATE_KEY");
   const result = spawnSync(process.execPath, [tauriCli, ...buildArgs], {
     cwd: appDir,
     stdio: "inherit",
-    env: sanitizeTauriEnvironment(process.env),
+    env: buildEnv,
   });
   if (result.error) fail(`could not run the Tauri CLI: ${result.error.message}`);
   if (result.status !== 0) process.exit(result.status ?? 1);

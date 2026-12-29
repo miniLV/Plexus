@@ -49,6 +49,10 @@ pub const TRAY_ROUTES: &[TrayRoute] = &[
     },
 ];
 
+/// Menu item id that checks for a newer app build.
+pub const CHECK_FOR_UPDATES_MENU_ID: &str = "check-for-updates";
+pub const CHECK_FOR_UPDATES_MENU_LABEL: &str = "Check for Updates…";
+
 /// Menu item id that quits the desktop shell (and stops an owned server).
 pub const QUIT_MENU_ID: &str = "quit";
 pub const QUIT_MENU_LABEL: &str = "Quit Plexus";
@@ -56,6 +60,10 @@ pub const QUIT_MENU_LABEL: &str = "Quit Plexus";
 /// Map a tray menu event id to a dashboard route.
 pub fn route_for_menu_id(id: &str) -> Option<TrayRoute> {
     TRAY_ROUTES.iter().copied().find(|route| route.id == id)
+}
+
+pub fn is_check_for_updates_menu_id(id: &str) -> bool {
+    id == CHECK_FOR_UPDATES_MENU_ID
 }
 
 pub fn is_quit_menu_id(id: &str) -> bool {
@@ -155,6 +163,8 @@ mod tests {
             ]
         );
         assert_eq!(DEFAULT_TRAY_ROUTE, OPEN_PLEXUS_ROUTE);
+        assert_eq!(CHECK_FOR_UPDATES_MENU_ID, "check-for-updates");
+        assert_eq!(CHECK_FOR_UPDATES_MENU_LABEL, "Check for Updates…");
         assert_eq!(QUIT_MENU_ID, "quit");
         assert_eq!(QUIT_MENU_LABEL, "Quit Plexus");
     }
@@ -167,6 +177,8 @@ mod tests {
         );
         assert_eq!(route_for_menu_id("open").map(|route| route.path), Some("/"));
         assert_eq!(route_for_menu_id("missing"), None);
+        assert!(is_check_for_updates_menu_id(CHECK_FOR_UPDATES_MENU_ID));
+        assert!(!is_check_for_updates_menu_id("open"));
         assert!(is_quit_menu_id("quit"));
         assert!(is_quit_menu_id(QUIT_MENU_ID));
         assert!(!is_quit_menu_id("open"));

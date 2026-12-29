@@ -4,10 +4,11 @@ name: desktop artifacts (reusable)
 # (.github/workflows/publish-npm.yml). It has no tag or dispatch triggers of
 # its own, so desktop packaging cannot race a separate release run.
 #
-# Tauri builds are unsigned/ad-hoc by default because no signing secrets are
-# configured in this repository. Tauri signing credentials are separate from
-# the old Electron-builder env vars; see docs/desktop-release.md before adding
-# signing secrets.
+# macOS builds require SPARKLE_PRIVATE_KEY so each architecture's Sparkle feed
+# can be signed and the public key embedded in the app. Apple Developer ID
+# signing/notarization uses the optional APPLE_* secrets below; without them the
+# build stays ad-hoc. These Tauri signing credentials are separate from the old
+# Electron-builder env vars. See docs/desktop-release.md.
 
 on:
   workflow_call:
@@ -129,8 +130,34 @@ jobs:
           "HOME=$isolatedHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Isolated Windows home: $isolatedHome (RUSTUP_HOME=$rustupHome, CARGO_HOME=$cargoHome)"
 
-      - name: Build and package Tauri desktop app
+      - name: Build and package Tauri desktop app (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          SPARKLE_FEED_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: npm run dist:desktop -- ${{ matrix.args }}
+
+      - name: Build and package Tauri desktop app
+        if: runner.os != 'macOS'
+        run: npm run dist:desktop -- ${{ matrix.args }}
+
+      - name: Generate Sparkle appcast
+        if: runner.os == 'macOS'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: >-
+          node apps/desktop/scripts/appcast.mjs
+          --version "${{ inputs.version }}"
+          --arch "${{ matrix.arch }}"
+          --dir apps/desktop/release
+          --download-url-prefix "${{ github.server_url }}/${{ github.repository }}/releases/download/${{ inputs.tag }}/"
+          --link "${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ inputs.tag }}"
 
       - name: Verify expected desktop artifacts for this platform
         run: >-
@@ -147,6 +174,7 @@ jobs:
           path: |
             apps/desktop/release/*.dmg
             apps/desktop/release/*.zip
+            apps/desktop/release/appcast-*.xml
             apps/desktop/release/*.exe
             apps/desktop/release/*.AppImage
             apps/desktop/release/*.deb

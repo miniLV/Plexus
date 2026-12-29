@@ -18,6 +18,8 @@ use tauri::webview::{NewWindowResponse, WebviewWindowBuilder};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+#[cfg(target_os = "macos")]
+use tauri_plugin_sparkle_updater::SparkleUpdaterExt;
 use url::Url;
 
 use crate::config::{
@@ -29,8 +31,9 @@ use crate::navigation::{
 };
 use crate::server::{EnsureError, ServerManager};
 use crate::tray::{
-    is_quit_menu_id, plexus_route_url, route_for_menu_id, tray_icon_image, tray_icon_is_template,
-    TrayRoute, DEFAULT_TRAY_ROUTE, QUIT_MENU_ID, QUIT_MENU_LABEL, TRAY_ROUTES,
+    is_check_for_updates_menu_id, is_quit_menu_id, plexus_route_url, route_for_menu_id,
+    tray_icon_image, tray_icon_is_template, TrayRoute, DEFAULT_TRAY_ROUTE, QUIT_MENU_ID,
+    QUIT_MENU_LABEL, TRAY_ROUTES,
 };
 
 const MAIN_WINDOW_LABEL: &str = "main";
@@ -123,7 +126,13 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             handle_second_instance(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    // Sparkle is macOS-only; Windows/Linux builds keep the existing shell.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_sparkle_updater::init());
+
+    let builder = builder
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                 eprintln!(
@@ -288,10 +297,14 @@ fn create_tray(app: &AppHandle, state: Arc<ShellState>) -> tauri::Result<()> {
     for route in TRAY_ROUTES {
         menu = menu.text(route.id, route.label);
     }
-    let menu = menu
-        .separator()
-        .text(QUIT_MENU_ID, QUIT_MENU_LABEL)
-        .build()?;
+    let menu = menu.separator();
+    // Update checks are currently macOS-only; Windows support is TBD.
+    #[cfg(target_os = "macos")]
+    let menu = menu.text(
+        crate::tray::CHECK_FOR_UPDATES_MENU_ID,
+        crate::tray::CHECK_FOR_UPDATES_MENU_LABEL,
+    );
+    let menu = menu.text(QUIT_MENU_ID, QUIT_MENU_LABEL).build()?;
 
     let icon = tray_icon_image()?;
     let menu_state = Arc::clone(&state);
@@ -315,6 +328,10 @@ fn create_tray(app: &AppHandle, state: Arc<ShellState>) -> tauri::Result<()> {
 }
 
 fn handle_menu_event(app: &AppHandle, id: &str, state: &Arc<ShellState>) {
+    if is_check_for_updates_menu_id(id) {
+        check_for_updates(app);
+        return;
+    }
     if is_quit_menu_id(id) {
         begin_quit(app);
         return;
@@ -322,6 +339,38 @@ fn handle_menu_event(app: &AppHandle, id: &str, state: &Arc<ShellState>) {
     if let Some(route) = route_for_menu_id(id) {
         state.send(ShellCommand::OpenRoute(route));
     }
+}
+
+fn check_for_updates(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(updater) = app.sparkle_updater() else {
+            report_update_error(
+                app,
+                "Updates can only be checked from the packaged Plexus macOS app.",
+            );
+            return;
+        };
+        if let Err(error) = updater.check_for_updates() {
+            report_update_error(app, &format!("Could not check for updates: {error}"));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn report_update_error(app: &AppHandle, message: &str) {
+    eprintln!("[plexus] {message}");
+    let _ = app
+        .dialog()
+        .message(message.to_string())
+        .title("Check for Updates")
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::Ok)
+        .show(|_| {});
 }
 
 fn handle_second_instance(app: &AppHandle) {

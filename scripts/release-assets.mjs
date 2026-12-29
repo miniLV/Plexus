@@ -6,11 +6,11 @@
  *   1. Assert that each desktop build matrix entry produced its expected files
  *      (`check-platform`).
  *   2. Assert that the union of downloaded workflow artifacts is exactly the
- *      expected 7-file desktop artifact set, write `SHA256SUMS.txt`, and verify
+ *      expected 9-file desktop/update artifact set, write `SHA256SUMS.txt`, and verify
  *      it (`prepare`).
  *   3. Re-verify `SHA256SUMS.txt` against the artifacts (`verify`).
  *   4. Assert that the uploaded GitHub Release assets are exactly the expected
- *      desktop artifacts plus `SHA256SUMS.txt` (`assert-assets`).
+ *      desktop/update artifacts plus `SHA256SUMS.txt` (`assert-assets`).
  *
  * Usage:
  *   node scripts/release-assets.mjs prepare --version 0.0.20 --dir artifacts --checksums SHA256SUMS.txt
@@ -62,17 +62,21 @@ export function assertReleaseVersion(version) {
 }
 
 /**
- * The 7 desktop artifacts produced by the 4-platform release matrix for a
- * version. Keep this list in sync with `apps/desktop/scripts/package.mjs`
- * (Tauri build outputs) and `docs/desktop-release.md`.
+ * The 9 desktop/update artifacts produced by the 4-platform release matrix for
+ * a version. The Sparkle appcasts are stable-name assets generated after each
+ * macOS build; each app points at its own architecture's feed. Keep this list
+ * in sync with `apps/desktop/scripts/package.mjs` (Tauri build outputs),
+ * `apps/desktop/scripts/appcast.mjs`, and `docs/desktop-release.md`.
  */
 export function expectedDesktopArtifacts(version) {
   assertReleaseVersion(version);
   return [
     `Plexus-${version}-mac-arm64.dmg`,
     `Plexus-${version}-mac-arm64.zip`,
+    "appcast-arm64.xml",
     `Plexus-${version}-mac-x64.dmg`,
     `Plexus-${version}-mac-x64.zip`,
+    "appcast-x64.xml",
     `Plexus-${version}-win-x64-setup.exe`,
     `Plexus-${version}-linux-x86_64.AppImage`,
     `Plexus-${version}-linux-amd64.deb`,
@@ -86,7 +90,11 @@ export function expectedPlatformArtifacts(version, platform, arch) {
     if (arch !== "arm64" && arch !== "x64") {
       throw new ReleaseAssetError(`unsupported platform/arch combination: mac/${arch}`);
     }
-    return [`Plexus-${version}-mac-${arch}.dmg`, `Plexus-${version}-mac-${arch}.zip`];
+    return [
+      `Plexus-${version}-mac-${arch}.dmg`,
+      `Plexus-${version}-mac-${arch}.zip`,
+      `appcast-${arch}.xml`,
+    ];
   }
   if (platform === "win") {
     if (arch !== "x64") {
@@ -221,7 +229,7 @@ async function listRegularFiles(dir) {
 }
 
 /**
- * Assert the exact 7-artifact set in `dir`, generate `checksumsPath`, then
+ * Assert the exact 9-artifact set in `dir`, generate `checksumsPath`, then
  * verify the written manifest against the files.
  */
 export async function prepareReleaseArtifacts({ version, dir, checksumsPath }) {
@@ -335,7 +343,7 @@ export async function checkPlatformArtifacts({ version, platform, arch, dir }) {
   return expected;
 }
 
-/** Assert the uploaded GitHub Release assets are exactly the expected 8 names. */
+/** Assert the uploaded GitHub Release assets are exactly the expected 10 names. */
 export function assertReleaseAssets(version, assetNames) {
   const expected = expectedReleaseAssets(version);
   const actual = assetNames.map((name) => name.trim()).filter(Boolean);
@@ -350,10 +358,10 @@ const USAGE = `Usage:
   node scripts/release-assets.mjs assert-assets --version <X.Y.Z> --assets <asset-names-file>
 
 Commands:
-  prepare         Assert the exact 7-file desktop artifact set, write SHA256SUMS.txt, then verify it.
+  prepare         Assert the exact 9-file desktop/update artifact set, write SHA256SUMS.txt, then verify it.
   verify          Recompute every hash in SHA256SUMS.txt against the artifact files.
   check-platform  Assert the expected artifacts for one desktop matrix entry exist and are non-empty.
-  assert-assets   Assert the uploaded GitHub release assets are exactly the expected 8 names.`;
+  assert-assets   Assert the uploaded GitHub release assets are exactly the expected 10 names.`;
 
 function parseCliArgs(argv) {
   try {
@@ -421,7 +429,7 @@ async function main(argv) {
     const arch = requireFlag(flags, "arch");
     const dir = requireFlag(flags, "dir");
     const expected = await checkPlatformArtifacts({ version, platform, arch, dir });
-    log(`desktop artifacts OK for ${platform}/${arch}: ${expected.join(", ")}`);
+    log(`desktop/update artifacts OK for ${platform}/${arch}: ${expected.join(", ")}`);
     return;
   }
 

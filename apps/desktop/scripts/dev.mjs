@@ -8,9 +8,10 @@
  *   2. Stage the standalone runtime into `src-tauri/resources/plexus` and the
  *      pinned Node 20.19.6 sidecar into `src-tauri/binaries/` (reusing the
  *      download cache under `apps/desktop/.cache/node/`).
- *   3. Export `PLEXUS_DESKTOP_RUNTIME_DIR` and `PLEXUS_DESKTOP_NODE_BIN` so the
+ *   3. On macOS, download/cache Sparkle.framework so the Rust plugin links.
+ *   4. Export `PLEXUS_DESKTOP_RUNTIME_DIR` and `PLEXUS_DESKTOP_NODE_BIN` so the
  *      Rust shell uses the staged runtime and bundled Node even in dev.
- *   4. Run `tauri dev` (Cargo incremental build + native window).
+ *   5. Run `tauri dev` (Cargo incremental build + native window).
  *
  * Usage:
  *   node apps/desktop/scripts/dev.mjs [--skip-build] [-- <tauri dev args>]
@@ -65,7 +66,15 @@ function runNpm(script) {
 }
 
 function ensureDesktopDist() {
-  const required = ["targets.js", "node.js", "staging.js", "dev.js", "packaging.js", "fs-utils.js"];
+  const required = [
+    "targets.js",
+    "node.js",
+    "staging.js",
+    "dev.js",
+    "packaging.js",
+    "sparkle.js",
+    "fs-utils.js",
+  ];
   const missing = required.filter((file) => !existsSync(path.join(appDir, "dist", file)));
   if (missing.length > 0) {
     fail(
@@ -109,6 +118,10 @@ async function main() {
   const stageDir = path.join(appDir, DEFAULT_STAGE_DIR);
   stageDesktopRuntime({ repoRoot, appDir, stageDir, log });
   const sidecar = await ensureNodeSidecar({ appDir, target, log });
+  if (target.platform === "mac") {
+    const { ensureSparkleFramework } = await import("../dist/sparkle.js");
+    await ensureSparkleFramework({ appDir, log });
+  }
 
   const env = buildDevEnvironment({
     baseEnv: process.env,

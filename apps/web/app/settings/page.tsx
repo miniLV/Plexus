@@ -13,7 +13,7 @@ const COPY = {
   en: {
     title: "Settings",
     description:
-      "Plexus is local-only. Nothing leaves this machine — no telemetry, no remote logging. Configure which agents take part in sync and how Plexus mirrors files.",
+      "Plexus keeps your agent configuration local, with no telemetry or remote logging. Network access happens only for features you choose: the Skill Market, team git pulls, and desktop update checks. Configure which agents take part in sync and how Plexus mirrors files.",
     architectureTitle: "How sharing works",
     architecture:
       "Open the clickable architecture map for rules, skills, MCP files, backups, and the hybrid sync strategy.",
@@ -22,7 +22,7 @@ const COPY = {
   zh: {
     title: "设置",
     description:
-      "Plexus 只在本机运行，不发送遥测，也没有远程日志。你可以在这里配置哪些 Agent 参与同步，以及 Plexus 如何镜像文件。",
+      "Plexus 的 Agent 配置保存在本机，不发送遥测，也没有远程日志。只有在你主动使用 Skill Market、团队仓库 git pull 或桌面版更新检查时才会访问网络。你可以在这里配置哪些 Agent 参与同步，以及 Plexus 如何镜像文件。",
     architectureTitle: "同步机制是怎么工作的",
     architecture:
       "打开可点击的架构图，查看 Rules、Skills、MCP、备份和 hybrid sync strategy 的具体设计。",
