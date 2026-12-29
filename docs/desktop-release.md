@@ -287,7 +287,9 @@ builds — `scripts/package.mjs` and the release workflow fail when it is missin
 
    The exported file contains Sparkle's base64-encoded 32-byte EdDSA seed.
    `generate_keys` stores the key in the login Keychain; the export is the
-   value the build needs.
+   value the build needs. Back the secret up outside CI: losing it prevents
+   existing installs from accepting future updates unless Sparkle's key-rotation
+   path is available (it requires a Developer ID-signed, notarized release).
 3. Add the exported value as the repository secret:
 
    ```bash
