@@ -13,6 +13,7 @@ export const adapters: Record<AgentId, AgentAdapter> = {
   "factory-droid": makeJsonMcpAdapter("factory-droid"),
   deepseek: makeJsonMcpAdapter("deepseek"),
   opencode: opencodeAdapter,
+  pi: makeJsonMcpAdapter("pi"),
 };
 
 export { codexAdapter, makeJsonMcpAdapter, opencodeAdapter };

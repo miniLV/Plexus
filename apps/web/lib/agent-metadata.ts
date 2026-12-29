@@ -7,6 +7,7 @@ export const AGENT_DISPLAY_NAMES: Record<string, string> = {
   "factory-droid": "Factory Droid",
   deepseek: "DeepSeek Harness",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 export const AGENT_SHORT_NAMES: Record<string, string> = {
@@ -18,6 +19,7 @@ export const AGENT_SHORT_NAMES: Record<string, string> = {
   "factory-droid": "Droid",
   deepseek: "DeepSeek",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 export function agentDisplayName(agentId: string): string {

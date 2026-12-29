@@ -45,6 +45,7 @@ const APP_PATH_HINTS: Record<AgentId, string[]> = {
   // first run, so treat it as a durable install signal.
   deepseek: [path.join(home, ".dsh")],
   opencode: [],
+  pi: [],
 };
 
 const COMMAND_HINTS: Record<AgentId, string[]> = {
@@ -56,6 +57,7 @@ const COMMAND_HINTS: Record<AgentId, string[]> = {
   "factory-droid": ["factory-droid", "droid"],
   deepseek: ["dsh"],
   opencode: ["opencode"],
+  pi: ["pi"],
 };
 
 function metadataPathHints(id: AgentId): string[] {

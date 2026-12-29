@@ -1,7 +1,7 @@
 # Plexus Agent Config
 
 Local dashboard for syncing rules, MCP servers, and skills across Claude Code,
-Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, and OpenCode.
+Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, OpenCode, and Pi.
 
 ## Quick start
 
@@ -60,6 +60,7 @@ Plexus does not execute MCP servers.
 - Factory Droid
 - DeepSeek Harness
 - OpenCode
+- Pi
 
 ## Links
 

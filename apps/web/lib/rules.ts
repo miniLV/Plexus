@@ -35,6 +35,7 @@ const AGENT_LABELS: Record<string, string> = {
   "factory-droid": "Factory Droid",
   deepseek: "DeepSeek Harness",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

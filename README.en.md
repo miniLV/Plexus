@@ -6,7 +6,7 @@
 
 <p align="center">
   Local dashboard + macOS menu bar / Windows and Linux tray app.<br />
-  Works with Claude Code, Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, and OpenCode.
+  Works with Claude Code, Cursor, Codex, Gemini CLI, Qwen Code, Factory Droid, DeepSeek Harness, OpenCode, and Pi.
 </p>
 
 <p align="center">
@@ -109,6 +109,7 @@ On first use, click **Share config everywhere**: Plexus detects installed agents
 | Factory Droid | `~/.factory/AGENTS.md` | `~/.factory/mcp.json` | `~/.factory/skills/` | symlink or copy |
 | DeepSeek Harness | `~/.dsh/AGENTS.md` | `~/.dsh/mcp.json` | `~/.dsh/skills/` | partial write |
 | OpenCode | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode.json` | `~/.config/opencode/skills/` | partial write |
+| Pi | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/mcp.json` | `~/.pi/agent/skills/` | partial write |
 
 Partial write changes only the MCP section and preserves the auth, history, profile, and settings data owned by the agent in the same file. Dedicated MCP files use symlink or copy mode, with the previous file quarantined first.
 
