@@ -111,6 +111,17 @@ export const AGENT_PATHS: Record<AgentId, AgentCapabilities> = {
     commandsDir: path.join(home, ".config", "opencode", "commands"),
     mcpFileMode: "shared",
   },
+  pi: {
+    mcp: true,
+    skills: true,
+    mcpFormat: "json",
+    // Pi's user-level agent directory defaults to ~/.pi/agent. Its mcp.json
+    // uses the standard mcpServers shape but may also carry $schema, so
+    // partial-write instead of replacing the file.
+    mcpPath: path.join(home, ".pi", "agent", "mcp.json"),
+    skillsDir: path.join(home, ".pi", "agent", "skills"),
+    mcpFileMode: "shared",
+  },
 };
 
 export const AGENT_DISPLAY_NAMES: Record<AgentId, string> = {
@@ -122,6 +133,7 @@ export const AGENT_DISPLAY_NAMES: Record<AgentId, string> = {
   "factory-droid": "Factory Droid",
   deepseek: "DeepSeek Harness",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 /** Root directory we use to "detect" each agent. */
@@ -134,6 +146,7 @@ export const AGENT_ROOTS: Record<AgentId, string> = {
   "factory-droid": path.join(home, ".factory"),
   deepseek: path.join(home, ".dsh"),
   opencode: path.join(home, ".config", "opencode"),
+  pi: path.join(home, ".pi", "agent"),
 };
 
 export const ALL_AGENTS: AgentId[] = [
@@ -145,4 +158,5 @@ export const ALL_AGENTS: AgentId[] = [
   "factory-droid",
   "deepseek",
   "opencode",
+  "pi",
 ];

@@ -95,6 +95,24 @@ describe("detectAgents", () => {
       path.join(home, ".config", "opencode", "opencode.json"),
     );
   });
+
+  it("detects Pi from the pi CLI before config files exist", async () => {
+    await writeCliShim("pi");
+
+    const pi = detectAgents().find((agent) => agent.id === "pi");
+
+    expect(pi?.installed).toBe(true);
+  });
+
+  it("uses ~/.pi/agent for Pi MCP, skills, and rules", () => {
+    const root = path.join(home, ".pi", "agent");
+    expect(AGENT_PATHS.pi.mcpPath).toBe(path.join(root, "mcp.json"));
+    expect(AGENT_PATHS.pi.skillsDir).toBe(path.join(root, "skills"));
+    expect(instructionsForAgent("pi")[0]).toMatchObject({
+      abs: path.join(root, "AGENTS.md"),
+      filename: "AGENTS.md",
+    });
+  });
 });
 
 describe("listAgentCatalog", () => {

@@ -18,7 +18,8 @@ export type AgentId =
   | "qwen-code"
   | "factory-droid"
   | "deepseek"
-  | "opencode";
+  | "opencode"
+  | "pi";
 
 export interface AgentDescriptor {
   id: AgentId;

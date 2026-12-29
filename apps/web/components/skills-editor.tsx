@@ -61,6 +61,7 @@ const AGENT_LABELS: Record<string, string> = {
   "factory-droid": "Droid",
   deepseek: "DeepSeek",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 const COPY = {

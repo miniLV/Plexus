@@ -6,7 +6,7 @@
 
 <p align="center">
   本地 dashboard + macOS 菜单栏 / Windows、Linux 托盘 App。<br />
-  支持 Claude Code、Cursor、Codex、Gemini CLI、Qwen Code、Factory Droid、DeepSeek Harness 和 OpenCode。
+  支持 Claude Code、Cursor、Codex、Gemini CLI、Qwen Code、Factory Droid、DeepSeek Harness、OpenCode 和 Pi。
 </p>
 
 <p align="center">
@@ -109,6 +109,7 @@ Plexus 不执行 MCP Server，也不托管模型。
 | Factory Droid | `~/.factory/AGENTS.md` | `~/.factory/mcp.json` | `~/.factory/skills/` | symlink or copy |
 | DeepSeek Harness | `~/.dsh/AGENTS.md` | `~/.dsh/mcp.json` | `~/.dsh/skills/` | partial write |
 | OpenCode | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/opencode.json` | `~/.config/opencode/skills/` | partial write |
+| Pi | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/mcp.json` | `~/.pi/agent/skills/` | partial write |
 
 Partial write 只重写 MCP section，保留同一文件里由 Agent 自己管理的 auth、history、profile 和 settings。专用 MCP 文件使用 symlink 或 copy，覆盖前会 quarantine 原文件。
 

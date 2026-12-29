@@ -30,6 +30,7 @@ const FILE_MODE_LABEL: Record<string, string> = {
   "factory-droid": "symlink",
   deepseek: "partial-write",
   opencode: "partial-write",
+  pi: "partial-write",
 };
 
 export function MirrorPanel({

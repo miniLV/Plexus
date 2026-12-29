@@ -32,6 +32,7 @@ const AGENT_LABELS: Record<string, string> = {
   "factory-droid": "Droid",
   deepseek: "DeepSeek",
   opencode: "OpenCode",
+  pi: "Pi",
 };
 
 const COPY = {
@@ -80,7 +81,7 @@ const COPY = {
     detailsFsP1:
       "Cursor and Factory Droid use a dedicated MCP file symlinked to ~/.config/plexus/.cache/mcp/<agent>.json; Plexus regenerates that cache from the store.",
     detailsFsP2:
-      "Claude Code, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, and OpenCode share MCP files with unrelated auth/history/profile settings, so Plexus rewrites only the MCP section.",
+      "Claude Code, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, OpenCode, and Pi share MCP files with unrelated auth/history/profile settings, so Plexus rewrites only the MCP section.",
     detailsFsP3:
       "Every agent toggle takes a backup snapshot under ~/.config/plexus/backups/<timestamp>/ first.",
   },
@@ -127,7 +128,7 @@ const COPY = {
     detailsFsP1:
       "Cursor 和 Factory Droid 使用专用 MCP 文件，软链到 ~/.config/plexus/.cache/mcp/<agent>.json；Plexus 会从 store 重新生成该缓存。",
     detailsFsP2:
-      "Claude Code、Codex、Gemini CLI、Qwen Code、DeepSeek Harness 和 OpenCode 的 MCP 文件还包含 auth/history/profile 等字段，所以 Plexus 只重写 MCP section。",
+      "Claude Code、Codex、Gemini CLI、Qwen Code、DeepSeek Harness、OpenCode 和 Pi 的 MCP 文件还包含 auth/history/profile 等字段，所以 Plexus 只重写 MCP section。",
     detailsFsP3:
       "每次切换 Agent 前都会先创建备份快照，存放在 ~/.config/plexus/backups/<timestamp>/。",
   },

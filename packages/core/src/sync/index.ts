@@ -183,6 +183,7 @@ const AGENT_PRIORITY: AgentId[] = [
   "factory-droid",
   "deepseek",
   "opencode",
+  "pi",
 ];
 
 interface Variant<T> {

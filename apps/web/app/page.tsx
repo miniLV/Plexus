@@ -136,6 +136,11 @@ const AGENT_DISPLAY: Record<
     instructionFile: "~/.config/opencode/AGENTS.md",
     mcpFile: "~/.config/opencode/opencode.json",
   },
+  pi: {
+    mode: "shared",
+    instructionFile: "~/.pi/agent/AGENTS.md",
+    mcpFile: "~/.pi/agent/mcp.json",
+  },
 };
 
 type RulesCore = typeof core & {

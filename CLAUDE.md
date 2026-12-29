@@ -28,6 +28,7 @@ Supported built-in agents:
 | Factory Droid | `~/.factory/mcp.json` | `~/.factory/skills/` | `exclusive` |
 | DeepSeek Harness | `~/.dsh/mcp.json` | `~/.dsh/skills/` | `shared` |
 | OpenCode | `~/.config/opencode/opencode.json` | `~/.config/opencode/skills/` | `shared` |
+| Pi | `~/.pi/agent/mcp.json` | `~/.pi/agent/skills/` | `shared` |
 
 The current package version is tracked in the root `package.json`. All
 workspace `package.json` files must stay on the same version:
@@ -294,12 +295,12 @@ Important nuance: exclusive mode still preserves native MCP IDs that Plexus
 does not manage by reading the current file first and carrying those entries
 forward.
 
-#### Shared Mode: Claude Code, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, OpenCode
+#### Shared Mode: Claude Code, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, OpenCode, Pi
 
 These files contain auth, history, profiles, and other agent-owned state.
 Plexus must never replace the whole file.
 
-- Claude Code / Gemini CLI / Qwen Code / DeepSeek Harness JSON: rewrite only
+- Claude Code / Gemini CLI / Qwen Code / DeepSeek Harness / Pi JSON: rewrite only
   `mcpServers`.
 - Codex TOML: rewrite only `mcp_servers`.
 - OpenCode JSON: rewrite only `mcp` (its `mcpServers`-less shape needs the
@@ -318,6 +319,7 @@ Tests:
 - `packages/core/test/partial-write-json.test.ts`
 - `packages/core/test/partial-write-toml.test.ts`
 - `packages/core/test/opencode.test.ts`
+- `packages/core/test/pi.test.ts`
 
 ### 3.3 Skills Sync
 
@@ -335,6 +337,7 @@ Skills are directory-based and are treated as exclusive per skill ID.
 - Factory Droid target: `~/.factory/skills/<id>`
 - DeepSeek Harness target: `~/.dsh/skills/<id>`
 - OpenCode target: `~/.config/opencode/skills/<id>`
+- Pi target: `~/.pi/agent/skills/<id>`
 
 Market-installed skills record provenance in `.plexus.json`: `provider`
 (`github`), `repo` (`owner/repo`), `ref`, best-effort `commit`, the selected
@@ -406,6 +409,7 @@ Rules are the product answer to "one instruction file for every AI tool."
 - Factory Droid target: `~/.factory/AGENTS.md`
 - DeepSeek Harness target: `~/.dsh/AGENTS.md`
 - OpenCode target: `~/.config/opencode/AGENTS.md`
+- Pi target: `~/.pi/agent/AGENTS.md`
 
 Implementation:
 
@@ -481,7 +485,7 @@ for same-ID native-native conflicts. If the user does not pick one, the native
 priority order is:
 
 ```text
-codex → claude-code → cursor → gemini-cli → qwen-code → factory-droid → deepseek → opencode
+codex → claude-code → cursor → gemini-cli → qwen-code → factory-droid → deepseek → opencode → pi
 ```
 
 If Plexus already has an item with the same ID, the Plexus version is the
