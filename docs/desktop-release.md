@@ -350,6 +350,9 @@ Run on a machine without a system Node on `PATH` where possible. Use a temporary
 - [ ] (macOS) Ad-hoc Gatekeeper warning acknowledged for local testing only;
       (Windows) SmartScreen warning; (Linux) WebKitGTK/tray behavior.
 - [ ] Confirm the app works when Node is not installed on `PATH`.
+- [ ] Launch from Finder with CLI-installed agents on the user's shell `PATH`;
+      the dashboard agent count matches a terminal-launched dashboard, and
+      `server.log` reports the restored login-shell `PATH`.
 
 ## Size Evidence
 

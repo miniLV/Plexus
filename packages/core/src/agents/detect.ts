@@ -7,12 +7,13 @@ import type { AgentDescriptor, AgentId } from "../types.js";
 /**
  * Detect which AI agents appear to be installed.
  *
- * Heuristic: any durable local signal exists:
- * - native config root / MCP file / skill directory
- * - known macOS app bundle for GUI-first agents
- * - known CLI shim on PATH
+ * Default heuristic: a known macOS app bundle exists (GUI-first agents), or the
+ * agent's CLI shim is on PATH. Native config paths are deliberately not trusted
+ * by default because Plexus itself writes MCP/skill files into those locations.
  *
- * We never execute the agent binary; PATH checks only inspect file metadata.
+ * `PLEXUS_DETECT_CONFIG_ONLY=1` switches to config-path detection for tests and
+ * browser E2E. We never execute the agent binary; PATH checks only inspect file
+ * metadata.
  */
 export function detectAgents(): AgentDescriptor[] {
   return ALL_AGENTS.map((id) => ({

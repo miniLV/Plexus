@@ -10,6 +10,7 @@ pub mod config;
 pub mod navigation;
 pub mod probe;
 pub mod server;
+pub mod shell_path;
 pub mod tray;
 
 /// Run the Plexus desktop application.
