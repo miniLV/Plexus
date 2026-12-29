@@ -1,7 +1,7 @@
 {
   "name": "plexus-agent-config-monorepo",
   "private": true,
-  "version": "0.0.24",
+  "version": "0.0.25",
   "description": "Plexus Agent Config: local dashboard for syncing Claude Code, Cursor, Codex, Gemini CLI, Qwen Code, DeepSeek Harness, OpenCode, and Pi rules, MCP servers, and skills.",
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
