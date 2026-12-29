@@ -13,6 +13,10 @@ Short version:
 - Run the validation commands in `CLAUDE.md` before committing.
 - After completing a small feature or focused fix, validate it and commit it
   automatically without waiting for a separate prompt.
+- Every closed issue must ship: on clean `master`, run
+  `npm run release:patch` (validate, patch bump, release commit, tag, and push)
+  so the tag-triggered CI publishes the latest build. Never leave a closed
+  issue without a release tag.
 - Multiple Codex conversations may be active at once; stage and commit only
   the files changed in the current conversation.
 - Treat `~/.config/plexus/` as the only Plexus-owned config root.
